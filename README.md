@@ -4,7 +4,7 @@
 
 **Squeeze source trees for LLM review** without changing a single token
 
-<img src="logo.svg" alt="sly logo" width="250" >
+<img src="logo.svg" alt="sly logo" width="160" height="176">
 <br><br>
 
 [![Crates.io](https://img.shields.io/crates/v/sly.svg?style=for-the-badge)](https://crates.io/crates/sly)
