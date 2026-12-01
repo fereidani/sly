@@ -122,6 +122,8 @@ pub enum Lang {
     Nix,
     /// PowerShell scripts, modules and data files.
     PowerShell,
+    /// Windows batch files for `cmd.exe`.
+    Batch,
     /// Common Lisp.
     Lisp,
     /// Scheme, R6RS and R7RS, and Racket.
@@ -201,7 +203,7 @@ impl Info {
     }
 }
 
-const INFO: [Info; 66] = [
+const INFO: [Info; 67] = [
     info(Lang::Rust, "rust", Join::Brackets),
     info(Lang::C, "c", Join::Brackets).word(b"$"),
     info(Lang::Cpp, "cpp", Join::Brackets).word(b"$"),
@@ -297,6 +299,7 @@ const INFO: [Info; 66] = [
         .not_tight()
         .word(b"-"),
     info(Lang::PowerShell, "powershell", Join::Never).not_tight(),
+    info(Lang::Batch, "batch", Join::Never).not_tight(),
     info(Lang::Lisp, "lisp", Join::Never).not_tight(),
     info(Lang::Scheme, "scheme", Join::Never).not_tight(),
     info(Lang::Elisp, "elisp", Join::Never).not_tight(),
@@ -474,6 +477,8 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     ("ps1", Lang::PowerShell),
     ("psm1", Lang::PowerShell),
     ("psd1", Lang::PowerShell),
+    ("bat", Lang::Batch),
+    ("cmd", Lang::Batch),
     ("lisp", Lang::Lisp),
     ("lsp", Lang::Lisp),
     ("cl", Lang::Lisp),
@@ -664,6 +669,10 @@ const ALIASES: &[(&str, Lang)] = &[
     ("webgpu", Lang::Wgsl),
     ("starlark", Lang::Python),
     ("bazel", Lang::Python),
+    ("bat", Lang::Batch),
+    ("cmd", Lang::Batch),
+    ("batchfile", Lang::Batch),
+    ("dosbatch", Lang::Batch),
 ];
 
 // `Lang::info` indexes `INFO` by discriminant, so the orders must agree.
@@ -736,10 +745,10 @@ impl Lang {
     }
 
     /// True unless the language reads a lone CR as whitespace, as Go and
-    /// Rust do.
+    /// Rust do, or deletes it, as `cmd.exe` does.
     #[must_use]
     pub(crate) const fn cr_breaks(self) -> bool {
-        !matches!(self, Self::Go | Self::Rust)
+        !matches!(self, Self::Go | Self::Rust | Self::Batch)
     }
 
     /// True if the C preprocessor runs over the source.

@@ -4,6 +4,7 @@
 //! making sense.
 
 pub(crate) mod asm;
+pub(crate) mod batch;
 pub(crate) mod c;
 pub(crate) mod cmake;
 pub mod coding;
@@ -119,6 +120,7 @@ pub fn run(
         Lang::FSharp => ml::run(src, ml::Dialect::FSharp, emit),
         Lang::Nix => nix::run(src, emit),
         Lang::PowerShell => powershell::run(src, emit),
+        Lang::Batch => batch::run(src, emit),
         Lang::Lisp => lisp::run(src, lisp::Dialect::Common, emit),
         Lang::Scheme => lisp::run(src, lisp::Dialect::Scheme, emit),
         Lang::Elisp => lisp::run(src, lisp::Dialect::Emacs, emit),
