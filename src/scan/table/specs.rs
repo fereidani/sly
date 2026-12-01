@@ -591,3 +591,14 @@ fn wgsl_breaks(src: &[u8]) -> Result<(), Anomaly> {
     }
     Ok(())
 }
+
+/// Godot's text scenes, resources and project settings: `;` comments and
+/// strings that may span lines.
+pub const GODOT_RESOURCE: Table = Table {
+    line: &[Line {
+        marker: b";",
+        symbol_run: false,
+    }],
+    strings: &[multiline(b"\"", b"\"", Escape::Backslash)],
+    ..BASE
+};

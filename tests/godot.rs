@@ -72,10 +72,26 @@ fn godot_shaders_keep_their_preprocessor() {
 }
 
 #[test]
+fn godot_resources_drop_semicolon_comments() {
+    let src = "; Engine configuration file.\n; It's best edited using the editor UI.\n\n[application]\n\nconfig/name=\"Demo\"\n\n[node name=\"Root\" type=\"Node2D\"]\nscript/source = \"extends Node\n; not a comment\n\"\n";
+    assert_eq!(
+        squeeze(Lang::GodotResource, src),
+        "[application]\nconfig/name=\"Demo\"\n[node name=\"Root\" type=\"Node2D\"]\nscript/source = \"extends Node\n; not a comment\n\"\n"
+    );
+}
+
+#[test]
 fn godot_files_are_known_by_extension() {
     assert_eq!(Lang::from_extension("gd"), Some(Lang::GdScript));
     assert_eq!(Lang::from_extension("gdshader"), Some(Lang::GodotShader));
     assert_eq!(Lang::from_extension("gdshaderinc"), Some(Lang::GodotShader));
+    for ext in ["tscn", "tres", "godot", "gdextension", "gdns", "gdnlib"] {
+        assert_eq!(
+            Lang::from_extension(ext),
+            Some(Lang::GodotResource),
+            "{ext}"
+        );
+    }
     assert_eq!(Lang::from_file_name("SCsub"), Some(Lang::Python));
     assert_eq!(Lang::from_file_name("SConstruct"), Some(Lang::Python));
 }

@@ -148,6 +148,8 @@ pub enum Lang {
     GodotShader,
     /// `GDScript`, the scripting language of Godot.
     GdScript,
+    /// Godot's text scenes, resources and project settings.
+    GodotResource,
 }
 
 /// Per-language facts, in [`Lang::ALL`] order.
@@ -209,7 +211,7 @@ impl Info {
     }
 }
 
-const INFO: [Info; 70] = [
+const INFO: [Info; 71] = [
     info(Lang::Rust, "rust", Join::Brackets),
     info(Lang::C, "c", Join::Brackets).word(b"$"),
     info(Lang::Cpp, "cpp", Join::Brackets).word(b"$"),
@@ -318,6 +320,7 @@ const INFO: [Info; 70] = [
     info(Lang::ShaderLab, "shaderlab", Join::Brackets).word(b"$"),
     info(Lang::GodotShader, "gdshader", Join::Brackets).word(b"$"),
     info(Lang::GdScript, "gdscript", Join::AllBrackets),
+    info(Lang::GodotResource, "gdresource", Join::Never),
 ];
 
 /// Default extension table. Lookups try the exact spelling first and then
@@ -538,6 +541,12 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     ("gdshader", Lang::GodotShader),
     ("gdshaderinc", Lang::GodotShader),
     ("gd", Lang::GdScript),
+    ("tscn", Lang::GodotResource),
+    ("tres", Lang::GodotResource),
+    ("godot", Lang::GodotResource),
+    ("gdextension", Lang::GodotResource),
+    ("gdns", Lang::GodotResource),
+    ("gdnlib", Lang::GodotResource),
 ];
 
 /// Files known by their whole name, which wins over the extension.
@@ -685,6 +694,9 @@ const ALIASES: &[(&str, Lang)] = &[
     ("unity-shader", Lang::ShaderLab),
     ("godot-shader", Lang::GodotShader),
     ("gd", Lang::GdScript),
+    ("godot-resource", Lang::GodotResource),
+    ("tscn", Lang::GodotResource),
+    ("tres", Lang::GodotResource),
     ("bat", Lang::Batch),
     ("cmd", Lang::Batch),
     ("batchfile", Lang::Batch),

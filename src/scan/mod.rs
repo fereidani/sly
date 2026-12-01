@@ -131,6 +131,7 @@ pub fn run(
             c::run(src, c::Dialect::Cpp, emit)
         }
         Lang::Wgsl => table::run(src, &specs::WGSL, emit),
+        Lang::GodotResource => table::run(src, &specs::GODOT_RESOURCE, emit),
     }
 }
 
