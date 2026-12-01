@@ -167,6 +167,8 @@ struct Waiting {
     keep_break: bool,
     /// Whitespace the language deletes if the next write starts with it.
     eaten: Eaten,
+    /// A blank line goes before the next write, if a line break does.
+    blank: bool,
 }
 
 /// Byte classes for deciding whether two neighbors may touch.
@@ -348,6 +350,14 @@ impl<'o> Emitter<'o> {
     /// end, such as preprocessor directives and heredoc bodies.
     pub const fn keep_break(&mut self) {
         self.waiting.keep_break = true;
+    }
+
+    /// Writes the line break pending now as a blank line, for a language
+    /// that reads the next line as part of the code above it only when no
+    /// line separates them, as Odin does with `{` and `else`.
+    pub const fn blank_line(&mut self) {
+        self.waiting.keep_break = true;
+        self.waiting.blank = true;
     }
 
     /// A literal written byte for byte; it may span lines.
@@ -572,6 +582,7 @@ impl<'o> Emitter<'o> {
             apart,
             keep_break,
             eaten,
+            blank,
         } = std::mem::take(&mut self.waiting);
         let hard = hard || force_space;
         // A joined line break next to a bracket adds no space where the
@@ -591,6 +602,9 @@ impl<'o> Emitter<'o> {
             && (!self.line_start || self.after_splice)
         {
             self.out.push(b'\n');
+            if blank {
+                self.out.push(b'\n');
+            }
             self.line_start = true;
             self.after_splice = false;
         }

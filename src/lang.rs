@@ -163,6 +163,8 @@ pub enum Lang {
     /// `ActionScript` 3, which shares the `.as` extension with
     /// `AngelScript`.
     ActionScript,
+    /// Odin.
+    Odin,
 }
 
 /// Per-language facts, in [`Lang::ALL`] order.
@@ -224,7 +226,7 @@ impl Info {
     }
 }
 
-const INFO: [Info; 77] = [
+const INFO: [Info; 78] = [
     info(Lang::Rust, "rust", Join::Brackets),
     info(Lang::C, "c", Join::Brackets).word(b"$"),
     info(Lang::Cpp, "cpp", Join::Brackets).word(b"$"),
@@ -342,6 +344,7 @@ const INFO: [Info; 77] = [
     info(Lang::VbScript, "vbscript", Join::Never).word(b"$%&!#@^:"),
     info(Lang::AngelScript, "angelscript", Join::Brackets),
     info(Lang::ActionScript, "actionscript", Join::Brackets).word(b"$"),
+    info(Lang::Odin, "odin", Join::Continued),
 ];
 
 /// Default extension table. Lookups try the exact spelling first and then
@@ -578,6 +581,7 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     ("vba", Lang::Vba),
     ("vbs", Lang::VbScript),
     ("as", Lang::AngelScript),
+    ("odin", Lang::Odin),
 ];
 
 /// Files known by their whole name, which wins over the extension.
@@ -814,11 +818,11 @@ impl Lang {
         self.info().join
     }
 
-    /// True unless the language reads a lone CR as whitespace, as Go and
-    /// Rust do, or deletes it, as `cmd.exe` does.
+    /// True unless the language reads a lone CR as whitespace, as Go,
+    /// Rust and Odin do, or deletes it, as `cmd.exe` does.
     #[must_use]
     pub(crate) const fn cr_breaks(self) -> bool {
-        !matches!(self, Self::Go | Self::Rust | Self::Batch)
+        !matches!(self, Self::Go | Self::Rust | Self::Odin | Self::Batch)
     }
 
     /// True if the C preprocessor runs over the source.

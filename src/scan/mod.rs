@@ -140,6 +140,7 @@ pub fn run(
         Lang::AngelScript | Lang::ActionScript => {
             table::run(src, &specs::ANGELSCRIPT, emit)
         }
+        Lang::Odin => table::run(src, &specs::ODIN, emit),
     }
 }
 

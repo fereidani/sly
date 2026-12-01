@@ -1,0 +1,55 @@
+#![allow(missing_docs)]
+
+mod common;
+
+use common::{DOCS, attempt, squeeze, squeeze_with};
+use sly::{Anomaly, Lang, Options, Outcome};
+
+#[test]
+fn nested_comments_raw_strings_and_runes() {
+    let src = "package main\n/* outer /* inner */ still */\nmain :: proc() {\n\ts := `raw // kept\n\t`\n\tr := '\\'' // c\n}\n";
+    assert_eq!(
+        squeeze(Lang::Odin, src),
+        "package main\nmain :: proc() {\ns := `raw // kept\n\t`\nr := '\\''\n}\n"
+    );
+}
+
+#[test]
+fn file_tags_are_directives() {
+    let src = "//+build linux\n#+private\npackage p\n";
+    assert_eq!(squeeze(Lang::Odin, src), src);
+    assert_eq!(
+        squeeze_with(Lang::Odin, src, DOCS),
+        squeeze(Lang::Odin, src)
+    );
+}
+
+#[test]
+fn a_brace_or_else_below_dropped_lines_stays_apart() {
+    // Odin joins `{`, `else` and `where` to the code above only from the
+    // very next line, so a dropped comment line becomes a blank one.
+    let src = "package p\nf :: proc() {\n\tx := a.b\n\n\t// scoped\n\t{\n\t\ty()\n\t}\n\tif c {\n\t}\n\telse {\n\t}\n}\n";
+    assert_eq!(
+        squeeze(Lang::Odin, src),
+        "package p\nf :: proc() {\nx := a.b\n\n{\ny()\n}\nif c {\n}\nelse {\n}\n}\n"
+    );
+}
+
+#[test]
+fn a_lone_carriage_return_is_refused() {
+    let src = "package p // a\rb\n";
+    let (outcome, out) = attempt(Lang::Odin, src, Options::default());
+    assert_eq!(out, src);
+    assert!(matches!(
+        outcome,
+        Outcome::Verbatim {
+            anomaly: Anomaly::AmbiguousComment,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn extension_selects_odin() {
+    assert_eq!(Lang::from_extension("odin"), Some(Lang::Odin));
+}

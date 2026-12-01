@@ -217,6 +217,10 @@ pub struct Table {
     /// Refuses a file the table cannot read safely, so that it is copied
     /// unchanged.
     pub check: fn(&[u8]) -> Result<(), Anomaly>,
+    /// Tokens, given the input from one on, that continue the code above
+    /// only from the line right below it, as Odin's `{` and `else` do; a
+    /// line with no code that is dropped before one stays as a blank line.
+    pub next_line: fn(&[u8]) -> bool,
 }
 
 /// Defaults that language tables override.
@@ -252,6 +256,7 @@ pub const BASE: Table = Table {
     keep: |_| false,
     dialect_line: |_| false,
     check: |_| Ok(()),
+    next_line: |_| false,
 };
 
 /// Compresses `src` as described by `table` into `emit`.
@@ -279,6 +284,8 @@ pub fn run(
         decl_start: true,
         statement_start: true,
         copy: CopyState::Off,
+        line_code: false,
+        gap: false,
     };
     if !scanner.cur.at(b"#![") {
         scanner.cur.shebang(scanner.emit, Kind::Directive);
@@ -350,6 +357,10 @@ struct Scanner<'a, 'e, 'o, 't> {
     statement_start: bool,
     /// Progress through a `COPY ... FROM stdin` statement.
     copy: CopyState,
+    /// Code or a literal was written on this line.
+    line_code: bool,
+    /// A line without code came after the last line with code.
+    gap: bool,
 }
 
 /// Where the scanner stands in a PostgreSQL `COPY ... FROM stdin`
@@ -399,8 +410,12 @@ impl Scanner<'_, '_, '_, '_> {
     }
 
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
-        if !matches!(b, b' ' | b'\t' | 0x0B | 0x0C | b'\n' | b'\r')
-            && std::mem::take(&mut self.first_on_line)
+        let first = !matches!(b, b' ' | b'\t' | 0x0B | 0x0C | b'\n' | b'\r')
+            && std::mem::take(&mut self.first_on_line);
+        if first && self.gap && (self.table.next_line)(self.cur.rest()) {
+            self.emit.blank_line();
+        }
+        if first
             && self.table.directives
             && b == b'#'
             && self.cur.peek_at(1).is_some_and(|c| c.is_ascii_alphabetic())
@@ -422,6 +437,7 @@ impl Scanner<'_, '_, '_, '_> {
             }
             b'\n' | b'\r' => {
                 self.run.flush(&self.cur, self.emit);
+                self.gap |= !std::mem::take(&mut self.line_code);
                 self.cur.eat_line_break(true);
                 if std::mem::take(&mut self.directive) {
                     self.emit.keep_break();
@@ -474,6 +490,7 @@ impl Scanner<'_, '_, '_, '_> {
             return;
         }
         let start = self.cur.pos();
+        (self.line_code, self.gap) = (true, false);
         self.run.eat(&mut self.cur, 1);
         let special = &self.special;
         self.cur
@@ -626,6 +643,7 @@ impl Scanner<'_, '_, '_, '_> {
     /// Emits the bytes from the cursor to `end` as one literal.
     fn literal_to(&mut self, end: usize) {
         self.run.flush(&self.cur, self.emit);
+        (self.line_code, self.gap) = (true, false);
         let start = self.cur.pos();
         self.cur.set(end);
         let text = self.cur.since(start);

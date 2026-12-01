@@ -805,3 +805,39 @@ pub const ANGELSCRIPT: Table = Table {
     directives: true,
     ..C_STYLE
 };
+
+/// Odin. Block comments nest, backquoted strings are raw, and `//+build`
+/// and other file tags before the package line steer the compiler.
+pub const ODIN: Table = Table {
+    strings: &[
+        quoted(b"\""),
+        multiline(b"`", b"`", Escape::None),
+        char_literal(),
+    ],
+    kind: |text| {
+        if text.starts_with(b"//+") {
+            Kind::Directive
+        } else {
+            slash_doc(text)
+        }
+    },
+    check: lone_cr,
+    next_line: |rest| {
+        rest.starts_with(b"{")
+            || [&b"else"[..], b"where"].iter().any(|w| {
+                rest.strip_prefix(*w).is_some_and(|tail| {
+                    !tail.first().is_some_and(|&b| is_word_byte(b))
+                })
+            })
+    },
+    ..C_STYLE_NESTED
+};
+
+/// Odin reads a carriage return without a line feed as a space, where the
+/// table scanner would end a line and so a statement.
+fn lone_cr(src: &[u8]) -> Result<(), Anomaly> {
+    if memchr::memchr_iter(b'\r', src).any(|i| src.get(i + 1) != Some(&b'\n')) {
+        return Err(Anomaly::AmbiguousComment);
+    }
+    Ok(())
+}
