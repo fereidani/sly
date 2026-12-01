@@ -156,6 +156,19 @@ fn binary_files_are_skipped() {
 }
 
 #[test]
+fn stats_say_whether_the_output_shrank_or_grew() {
+    let dir = sandbox("stats");
+    write(&dir, "a.rs", "fn main() {\n    // hi\n    run();\n}\n");
+    let out = sly(&dir, &["--stats", "a.rs"], None);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("bytes: 35 -> 21 (40.0% smaller)"), "{err}");
+    write(&dir, "b.rs", "fn main() {\nrun();\n}\n");
+    let out = sly(&dir, &["--stats", "-n", "b.rs"], None);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("bytes: 21 -> 27 (28.6% larger)"), "{err}");
+}
+
+#[test]
 fn lockfiles_are_generated() {
     let dir = sandbox("lockfiles");
     write(&dir, "package.json", "{ \"name\": \"x\" }\n");

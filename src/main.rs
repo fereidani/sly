@@ -54,16 +54,20 @@ fn report(summary: &app::Summary) {
         .map(|(lang, n)| format!("{lang} {n}"))
         .collect();
     eprintln!("files: {} ({})", summary.total(), langs.join(", "));
-    let saved = if summary.bytes_in == 0 {
-        0.0
+    let (before, after) = (summary.bytes_in, summary.bytes_out);
+    // Line numbers can make the output larger than the input.
+    let (change, word) = if after > before {
+        (after - before, "larger")
     } else {
-        #[allow(clippy::cast_precision_loss)]
-        let ratio = summary.bytes_out as f64 / summary.bytes_in as f64;
-        100.0 * (1.0 - ratio)
+        (before - after, "smaller")
     };
+    let tenths = (u128::from(change) * 1000 + u128::from(before) / 2)
+        .checked_div(u128::from(before))
+        .unwrap_or(0);
     eprintln!(
-        "bytes: {} -> {} ({saved:.1}% smaller)",
-        summary.bytes_in, summary.bytes_out
+        "bytes: {before} -> {after} ({}.{}% {word})",
+        tenths / 10,
+        tenths % 10
     );
     eprintln!(
         "skipped: {} binary, {} too large, {} generated",
