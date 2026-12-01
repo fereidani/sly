@@ -1,0 +1,557 @@
+//! Lexical tables for the languages the table scanner handles.
+
+use super::{BASE, Block, Escape, Interp, Layout, Line, Nesting, Str, Table};
+use crate::emit::{Gap, Kind};
+
+const SLASHES: Line = Line {
+    marker: b"//",
+    symbol_run: false,
+};
+const HASH: Line = Line {
+    marker: b"#",
+    symbol_run: false,
+};
+const DASHES: Line = Line {
+    marker: b"--",
+    symbol_run: false,
+};
+const C_BLOCK: Block = Block {
+    open: b"/*",
+    close: b"*/",
+    nesting: Nesting::Flat,
+};
+const C_NESTED: Block = Block {
+    nesting: Nesting::Nested,
+    ..C_BLOCK
+};
+
+/// A single-line string with backslash escapes.
+const fn quoted(q: &'static [u8]) -> Str {
+    Str {
+        open: q,
+        close: q,
+        escape: Escape::Backslash,
+        multiline: false,
+        interp: &[],
+        after_word: true,
+        not_after: &[],
+        greedy: false,
+        counted: false,
+        line_closer: false,
+        gaps: false,
+    }
+}
+
+/// A single-line string without escapes.
+const fn raw(open: &'static [u8], close: &'static [u8]) -> Str {
+    Str {
+        open,
+        close,
+        escape: Escape::None,
+        ..quoted(b"\"")
+    }
+}
+
+/// A character literal, which never directly follows an identifier.
+const fn char_literal() -> Str {
+    Str {
+        after_word: false,
+        ..quoted(b"'")
+    }
+}
+
+/// A string that may span lines.
+const fn multiline(
+    open: &'static [u8],
+    close: &'static [u8],
+    escape: Escape,
+) -> Str {
+    Str {
+        open,
+        close,
+        escape,
+        multiline: true,
+        ..quoted(b"\"")
+    }
+}
+
+const fn with_interp(s: Str, interp: &'static [Interp]) -> Str {
+    Str { interp, ..s }
+}
+
+const fn greedy(s: Str) -> Str {
+    Str { greedy: true, ..s }
+}
+
+/// A heredoc, closed only by quotes that start a line.
+const fn heredoc(s: Str) -> Str {
+    Str {
+        line_closer: true,
+        ..s
+    }
+}
+
+/// A string whose opening quote run may be longer, closed by a run of
+/// the same length.
+const fn counted(s: Str) -> Str {
+    Str { counted: true, ..s }
+}
+
+/// Code opened by `open`, counting `bracket` up to the `close` that ends
+/// it.
+const fn hole(open: &'static [u8], bracket: u8, close: u8) -> Interp {
+    Interp {
+        open,
+        bracket,
+        close,
+    }
+}
+
+const DOLLAR_BRACE: &[Interp] = &[hole(b"${", b'{', b'}')];
+const HASH_BRACE: &[Interp] = &[hole(b"#{", b'{', b'}')];
+
+/// Documentation if `doc`, else a plain comment.
+const fn doc_if(doc: bool) -> Kind {
+    if doc { Kind::Doc } else { Kind::Plain }
+}
+
+/// `///`, `//!`, `/**` and `/*!` documentation, as in Doxygen-style
+/// languages.
+fn slash_doc(text: &[u8]) -> Kind {
+    let line = (text.starts_with(b"///") && !text.starts_with(b"////"))
+        || text.starts_with(b"//!");
+    let block = (text.starts_with(b"/**")
+        && text != b"/**/"
+        && !text.starts_with(b"/***"))
+        || text.starts_with(b"/*!");
+    doc_if(line || block)
+}
+
+/// C-style comments with Doxygen-style documentation.
+const C_STYLE: Table = Table {
+    line: &[SLASHES],
+    block: &[C_BLOCK],
+    kind: slash_doc,
+    ..BASE
+};
+
+/// [`C_STYLE`] with nesting block comments.
+const C_STYLE_NESTED: Table = Table {
+    block: &[C_NESTED],
+    ..C_STYLE
+};
+
+/// Java turns unicode escapes into characters before lexing, so a comment
+/// holding `\u000a` ends early and the rest of its line is code, and one
+/// holding `\u002a/` ends at it. Such a comment stays as written.
+fn java_unicode_escape(text: &[u8]) -> bool {
+    text.windows(2).enumerate().any(|(i, w)| {
+        let tail = text.get(i + 1..).unwrap_or_default();
+        let digits = tail
+            .iter()
+            .skip_while(|&&b| b == b'u')
+            .take(4)
+            .map(u8::to_ascii_lowercase);
+        w == b"\\u"
+            && [b"000a", b"000d", b"002a", b"002f"]
+                .iter()
+                .any(|want| digits.clone().eq(want.iter().copied()))
+    })
+}
+
+pub const JAVA: Table = Table {
+    strings: &[
+        multiline(b"\"\"\"", b"\"\"\"", Escape::Backslash),
+        quoted(b"\""),
+        char_literal(),
+    ],
+    unicode_escapes: true,
+    keep: java_unicode_escape,
+    ..C_STYLE
+};
+
+const CS_HOLE: &[Interp] = &[hole(b"{", b'{', b'}')];
+
+pub const CSHARP: Table = Table {
+    strings: &[
+        counted(multiline(b"$$\"\"\"", b"\"\"\"", Escape::None)),
+        counted(multiline(b"$\"\"\"", b"\"\"\"", Escape::None)),
+        counted(multiline(b"\"\"\"", b"\"\"\"", Escape::None)),
+        with_interp(multiline(b"$@\"", b"\"", Escape::Doubled), CS_HOLE),
+        with_interp(multiline(b"@$\"", b"\"", Escape::Doubled), CS_HOLE),
+        with_interp(
+            Str {
+                close: b"\"",
+                ..quoted(b"$\"")
+            },
+            CS_HOLE,
+        ),
+        multiline(b"@\"", b"\"", Escape::Doubled),
+        quoted(b"\""),
+        char_literal(),
+    ],
+    directives: true,
+    ..C_STYLE
+};
+
+pub const KOTLIN: Table = Table {
+    strings: &[
+        greedy(with_interp(
+            multiline(b"\"\"\"", b"\"\"\"", Escape::None),
+            DOLLAR_BRACE,
+        )),
+        with_interp(quoted(b"\""), DOLLAR_BRACE),
+        char_literal(),
+    ],
+    ..C_STYLE_NESTED
+};
+
+const SWIFT_HOLE: &[Interp] = &[hole(b"\\(", b'(', b')')];
+
+/// Swift documentation, plus the `SwiftPM` manifest's tools version and
+/// `SwiftLint` switches.
+fn swift_kind(text: &[u8]) -> Kind {
+    let body = text.get(2..).unwrap_or_default().trim_ascii_start();
+    if text.starts_with(b"//")
+        && (body.starts_with(b"swift-tools-version")
+            || body.starts_with(b"swiftlint:"))
+    {
+        Kind::Directive
+    } else {
+        slash_doc(text)
+    }
+}
+
+pub const SWIFT: Table = Table {
+    strings: &[
+        with_interp(
+            multiline(b"\"\"\"", b"\"\"\"", Escape::Backslash),
+            SWIFT_HOLE,
+        ),
+        with_interp(quoted(b"\""), SWIFT_HOLE),
+    ],
+    raw_hash: true,
+    regex: true,
+    operator_words: &[
+        b"return", b"case", b"in", b"where", b"if", b"guard", b"while",
+        b"throw", b"try", b"await", b"else", b"switch", b"repeat",
+    ],
+    directives: true,
+    kind: swift_kind,
+    ..C_STYLE_NESTED
+};
+
+/// Scala documentation, plus scala-cli `//> using` directives.
+fn scala_kind(text: &[u8]) -> Kind {
+    if text.starts_with(b"//> using") {
+        Kind::Directive
+    } else {
+        slash_doc(text)
+    }
+}
+
+pub const SCALA: Table = Table {
+    strings: &[
+        greedy(with_interp(
+            multiline(b"\"\"\"", b"\"\"\"", Escape::None),
+            DOLLAR_BRACE,
+        )),
+        with_interp(quoted(b"\""), DOLLAR_BRACE),
+        char_literal(),
+    ],
+    layout: Layout::Indented,
+    xml: true,
+    kind: scala_kind,
+    ..C_STYLE_NESTED
+};
+
+pub const DART: Table = Table {
+    strings: &[
+        multiline(b"r'''", b"'''", Escape::None),
+        multiline(b"r\"\"\"", b"\"\"\"", Escape::None),
+        raw(b"r'", b"'"),
+        raw(b"r\"", b"\""),
+        with_interp(multiline(b"'''", b"'''", Escape::Backslash), DOLLAR_BRACE),
+        with_interp(
+            multiline(b"\"\"\"", b"\"\"\"", Escape::Backslash),
+            DOLLAR_BRACE,
+        ),
+        with_interp(quoted(b"'"), DOLLAR_BRACE),
+        with_interp(quoted(b"\""), DOLLAR_BRACE),
+    ],
+    ..C_STYLE_NESTED
+};
+
+pub const SOLIDITY: Table = Table {
+    strings: &[quoted(b"\""), quoted(b"'")],
+    ..C_STYLE
+};
+
+/// Lua. A `\z` escape skips the line break after it, so a short string
+/// may continue on the next line.
+pub const LUA: Table = Table {
+    line: &[DASHES],
+    strings: &[
+        multiline(b"\"", b"\"", Escape::Backslash),
+        multiline(b"'", b"'", Escape::Backslash),
+    ],
+    long_bracket: true,
+    kind: |text| doc_if(text.starts_with(b"---")),
+    ..BASE
+};
+
+pub const ZIG: Table = Table {
+    line: &[SLASHES],
+    strings: &[quoted(b"\""), char_literal()],
+    line_literal: Some(b"\\\\"),
+    kind: slash_doc,
+    ..BASE
+};
+
+/// MySQL runs `/*!...*/` as code, and MySQL and Oracle read optimizer
+/// hints from `/*+...*/` and `--+`.
+fn sql_hint(text: &[u8]) -> bool {
+    [b"/*!".as_slice(), b"/*+", b"--+"]
+        .iter()
+        .any(|p| text.starts_with(p))
+}
+
+/// Line comments that MySQL and other dialects read differently. MySQL
+/// reads `#` as a comment, which is an operator in PostgreSQL and starts
+/// a temporary table name in T-SQL, and needs whitespace or a control
+/// character right after `--`, so it reads `5--1` as `5 - -1` and
+/// `1 --- x` as `1 -` and a comment.
+fn sql_dialect_line(text: &[u8]) -> bool {
+    text.starts_with(b"#")
+        || text.get(2).is_some_and(|&b| b > b' ' && b != 0x7F)
+}
+
+/// SQL. A psql meta-command such as `\echo` runs to the end of its line.
+pub const SQL: Table = Table {
+    line: &[DASHES, HASH],
+    block: &[Block {
+        nesting: Nesting::Ambiguous,
+        ..C_BLOCK
+    }],
+    strings: &[
+        multiline(b"'", b"'", Escape::Both),
+        Str {
+            escape: Escape::Both,
+            ..quoted(b"\"")
+        },
+        Str {
+            escape: Escape::Doubled,
+            ..quoted(b"`")
+        },
+    ],
+    line_literal: Some(b"\\"),
+    dollar_quote: true,
+    bracket_names: true,
+    copy_data: true,
+    keep: sql_hint,
+    dialect_line: sql_dialect_line,
+    ..BASE
+};
+
+pub const HCL: Table = Table {
+    line: &[HASH, SLASHES],
+    block: &[C_BLOCK],
+    strings: &[with_interp(
+        quoted(b"\""),
+        &[hole(b"${", b'{', b'}'), hole(b"%{", b'{', b'}')],
+    )],
+    heredoc: true,
+    blocks_are_spaces: true,
+    ..BASE
+};
+
+pub const R: Table = Table {
+    line: &[HASH],
+    strings: &[
+        multiline(b"\"", b"\"", Escape::Backslash),
+        multiline(b"'", b"'", Escape::Backslash),
+        multiline(b"`", b"`", Escape::Backslash),
+        // A user operator such as `%#%` runs to the next `%` on its line.
+        raw(b"%", b"%"),
+    ],
+    r_raw: true,
+    kind: |text| doc_if(text.starts_with(b"#'")),
+    ..BASE
+};
+
+const JULIA_HOLE: &[Interp] = &[hole(b"$(", b'(', b')')];
+
+pub const JULIA: Table = Table {
+    line: &[HASH],
+    block: &[Block {
+        open: b"#=",
+        close: b"=#",
+        nesting: Nesting::Nested,
+    }],
+    strings: &[
+        with_interp(
+            multiline(b"\"\"\"", b"\"\"\"", Escape::Backslash),
+            JULIA_HOLE,
+        ),
+        with_interp(multiline(b"\"", b"\"", Escape::Backslash), JULIA_HOLE),
+        with_interp(multiline(b"```", b"```", Escape::Backslash), JULIA_HOLE),
+        with_interp(multiline(b"`", b"`", Escape::Backslash), JULIA_HOLE),
+        Str {
+            not_after: b")]}'.",
+            ..char_literal()
+        },
+    ],
+    blocks_are_spaces: true,
+    ..BASE
+};
+
+pub const HASKELL: Table = Table {
+    line: &[Line {
+        marker: b"--",
+        symbol_run: true,
+    }],
+    block: &[Block {
+        open: b"{-",
+        close: b"-}",
+        nesting: Nesting::Nested,
+    }],
+    strings: &[
+        Str {
+            gaps: true,
+            ..quoted(b"\"")
+        },
+        char_literal(),
+    ],
+    quasi_quote: true,
+    name_quotes: true,
+    layout: Layout::Columns,
+    kind: |text| {
+        if text.starts_with(b"{-#") {
+            Kind::Directive
+        } else if text.starts_with(b"-- |")
+            || text.starts_with(b"-- ^")
+            || text.starts_with(b"{-|")
+        {
+            Kind::Doc
+        } else {
+            Kind::Plain
+        }
+    },
+    ..BASE
+};
+
+pub const ELIXIR: Table = Table {
+    line: &[HASH],
+    strings: &[
+        heredoc(with_interp(
+            multiline(b"\"\"\"", b"\"\"\"", Escape::Backslash),
+            HASH_BRACE,
+        )),
+        heredoc(with_interp(
+            multiline(b"'''", b"'''", Escape::Backslash),
+            HASH_BRACE,
+        )),
+        with_interp(multiline(b"\"", b"\"", Escape::Backslash), HASH_BRACE),
+        with_interp(multiline(b"'", b"'", Escape::Backslash), HASH_BRACE),
+    ],
+    char_prefix: Some(b'?'),
+    sigils: true,
+    ..BASE
+};
+
+pub const ERLANG: Table = Table {
+    line: &[Line {
+        marker: b"%",
+        symbol_run: false,
+    }],
+    strings: &[
+        counted(heredoc(multiline(b"\"\"\"", b"\"\"\"", Escape::None))),
+        multiline(b"\"", b"\"", Escape::Backslash),
+        multiline(b"'", b"'", Escape::Backslash),
+    ],
+    char_prefix: Some(b'$'),
+    erlang_sigils: true,
+    ..BASE
+};
+
+pub const JSON: Table = Table {
+    line: &[SLASHES],
+    block: &[C_BLOCK],
+    strings: &[quoted(b"\"")],
+    ..BASE
+};
+
+pub const TOML: Table = Table {
+    line: &[HASH],
+    strings: &[
+        greedy(multiline(b"\"\"\"", b"\"\"\"", Escape::Backslash)),
+        greedy(multiline(b"'''", b"'''", Escape::None)),
+        quoted(b"\""),
+        raw(b"'", b"'"),
+    ],
+    ..BASE
+};
+
+/// Ruby's quoted strings, for the Ruby scanner: double quotes and
+/// backticks hold `#{...}` code that may itself contain strings.
+pub const RUBY_STRINGS: Table = Table {
+    strings: &[
+        with_interp(multiline(b"\"", b"\"", Escape::Backslash), HASH_BRACE),
+        with_interp(multiline(b"`", b"`", Escape::Backslash), HASH_BRACE),
+        multiline(b"'", b"'", Escape::Backslash),
+    ],
+    ..BASE
+};
+
+/// CSS documentation comments, and source map links that tools read.
+fn css_kind(text: &[u8]) -> Kind {
+    if text.starts_with(b"/*# source") {
+        Kind::Directive
+    } else {
+        slash_doc(text)
+    }
+}
+
+pub const CSS: Table = Table {
+    block: &[C_BLOCK],
+    strings: &[quoted(b"\""), quoted(b"'")],
+    css: true,
+    comment_gap: Some(Gap::Apart),
+    kind: css_kind,
+    ..BASE
+};
+
+/// Sass reads a comment as a space, except that a sign right after one
+/// is an operator.
+pub const SCSS: Table = Table {
+    line: &[SLASHES],
+    block: &[C_BLOCK],
+    strings: &[
+        with_interp(quoted(b"\""), HASH_BRACE),
+        with_interp(quoted(b"'"), HASH_BRACE),
+    ],
+    css: true,
+    custom_properties: true,
+    comment_gap: Some(Gap::Space),
+    after_comment: b"-+",
+    kind: css_kind,
+    ..BASE
+};
+
+/// Less adds line comments and backquoted JavaScript to CSS. A sign or
+/// `(` right after a comment is an operator or a list item.
+pub const LESS: Table = Table {
+    line: &[SLASHES],
+    block: &[C_BLOCK],
+    strings: &[
+        quoted(b"\""),
+        quoted(b"'"),
+        multiline(b"`", b"`", Escape::Backslash),
+    ],
+    css: true,
+    custom_properties: true,
+    comment_gap: Some(Gap::Apart),
+    after_comment: b"-+(",
+    kind: css_kind,
+    ..BASE
+};

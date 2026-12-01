@@ -1,0 +1,886 @@
+//! Literal forms of the table scanner. Strings with embedded code, such
+//! as Kotlin `"${f("x")}"`, are followed with an explicit stack so that
+//! quotes inside the code do not end the string.
+
+use memchr::memmem;
+
+use super::{
+    CopyState, Escape, Found, Interp, Scanner, Str, Table, css, first_line,
+    run_len,
+};
+use crate::{
+    bytes::{is_blank, leading, trim_end},
+    cursor::{
+        Closing, Cursor, Indent, closing_bracket, heredoc_end, is_word_byte,
+        utf8_width,
+    },
+    scan::Anomaly,
+};
+
+/// Deepest nesting of strings inside embedded code.
+const MAX_DEPTH: usize = 32;
+
+/// Longest quote run of a counted raw string.
+const MAX_QUOTES: usize = 64;
+
+impl Scanner<'_, '_, '_, '_> {
+    /// Follows the words of a code run through a `COPY ... FROM stdin`
+    /// statement up to the `;` that ends it.
+    pub(super) fn track_copy(&mut self, text: &[u8]) {
+        let mut at_start = self.statement_start;
+        let mut word_start = None;
+        for (i, &b) in text.iter().enumerate() {
+            if is_word_byte(b) {
+                let start = *word_start.get_or_insert(i);
+                if text.get(i + 1).is_some_and(|&n| is_word_byte(n)) {
+                    continue;
+                }
+                word_start = None;
+                let word = text.get(start..=i).unwrap_or_default();
+                self.copy = next_copy(self.copy, word, at_start);
+                at_start = false;
+            } else if b == b';' {
+                self.copy = if self.copy == CopyState::Stdin {
+                    CopyState::Rows
+                } else {
+                    CopyState::Off
+                };
+                at_start = true;
+            } else {
+                at_start = false;
+                if self.copy == CopyState::From {
+                    self.copy = CopyState::Statement;
+                }
+            }
+        }
+    }
+
+    /// Copies the data rows of a `COPY ... FROM stdin` byte for byte
+    /// through the `\.` line.
+    pub(super) fn copy_data(&mut self) -> Result<(), Anomaly> {
+        let mut probe = self.cur;
+        for _ in 0..=probe.remaining() {
+            let end = probe.line_end(false);
+            let row = probe.slice(probe.pos(), end);
+            if row.strip_suffix(b"\r").unwrap_or(row) == b"\\." {
+                self.emit.keep_break();
+                self.literal_to(end);
+                self.emit.keep_break();
+                self.statement_start = true;
+                return Ok(());
+            }
+            probe.set(end);
+            if !probe.eat_line_break(false) {
+                break;
+            }
+        }
+        Err(Anomaly::UnterminatedLiteral)
+    }
+
+    /// Tries every literal form at the cursor. Returns false if none
+    /// starts here.
+    pub(super) fn literal(&mut self) -> Result<bool, Anomaly> {
+        let t = self.table;
+        let rest = self.cur.rest();
+        let prev = self.cur.prev();
+        let start = self.cur.pos();
+        if t.name_quotes && name_quote(rest) {
+            return Ok(false);
+        }
+        let mut long = self.cur;
+        let end = if t.long_bracket
+            && let Some(closed) = long_bracket(&mut long)
+        {
+            if !closed {
+                return Err(Anomaly::UnterminatedLiteral);
+            }
+            Some(long.pos())
+        } else if let Some((i, rule)) = t
+            .strings
+            .iter()
+            .enumerate()
+            .find(|(_, s)| opens(s, rest, prev))
+        {
+            Some(self.string(i, rule)?)
+        } else {
+            self.special_literal(rest, prev)?.map(|len| start + len)
+        };
+        if self.copy == CopyState::Rows
+            && end.is_some_and(|end| {
+                self.cur
+                    .slice(start, end)
+                    .iter()
+                    .any(|&b| b == b'\n' || b == b'\r')
+            })
+        {
+            // The rows start inside the literal.
+            return Err(Anomaly::AmbiguousLiteral);
+        }
+        if t.xml
+            && end.is_some()
+            && rest.first() == Some(&b'<')
+            && prev.is_some_and(|b| b.is_ascii_whitespace())
+        {
+            // Without the blank before it, the `<` would be an operator.
+            self.emit.hard_space();
+        }
+        Ok(end.is_some_and(|end| {
+            self.literal_to(end);
+            true
+        }))
+    }
+
+    /// Forms enabled by flags: raw strings, regexes, sigils, characters
+    /// and heredocs. Returns the literal's length if one starts here.
+    fn special_literal(
+        &self,
+        rest: &[u8],
+        prev: Option<u8>,
+    ) -> Result<Option<usize>, Anomaly> {
+        let t = self.table;
+        let after_word = prev.is_some_and(is_word_byte);
+        let found = match rest.first() {
+            Some(b'#') if t.raw_hash => raw_hash(rest),
+            Some(b'r' | b'R') if t.r_raw && !after_word => r_raw(rest),
+            Some(b'~') if t.sigils => sigil(rest, t)?,
+            Some(b'~') if t.erlang_sigils => erlang_sigil(rest),
+            Some(b'<') if t.heredoc => heredoc(rest),
+            Some(b'[') if t.quasi_quote => quasi_quote(rest),
+            Some(b'$') if t.dollar_quote && !after_word => dollar_quote(rest),
+            Some(b'[') if t.bracket_names => bracket_name(rest),
+            Some(b'<') if t.xml && super::xml::may_follow(prev) => {
+                return Ok(super::xml::literal(rest));
+            }
+            Some(b'/') if t.regex && !self.operand => regex(rest),
+            Some(b'u' | b'U' | b'\\') if t.css => css::form(rest, prev),
+            Some(b'\\') if t.unicode_escapes => quote_in_code(rest),
+            Some(&b) if t.char_prefix == Some(b) && !after_word => {
+                let width = match rest.get(1) {
+                    Some(b'\\') => {
+                        2 + rest.get(2).map_or(0, |&c| utf8_width(c))
+                    }
+                    Some(&c) => 1 + utf8_width(c),
+                    None => 1,
+                };
+                return Ok(Some(width.min(rest.len())));
+            }
+            _ => return Ok(None),
+        };
+        match found {
+            Found::No => Ok(None),
+            Found::Open => Err(Anomaly::UnterminatedLiteral),
+            Found::Ambiguous => Err(Anomaly::AmbiguousLiteral),
+            Found::Len(n) => Ok(Some(n)),
+        }
+    }
+
+    /// Scans string form `i`, which is `rule`, from its opening and
+    /// returns where it ends. A single-line string without its closing
+    /// quote ends at the line.
+    fn string(&self, i: usize, rule: &Str) -> Result<usize, Anomaly> {
+        let mut cur = self.cur;
+        if rule.counted {
+            return counted(cur, rule);
+        }
+        cur.bump(rule.open.len());
+        let closed = skip_frames(&mut cur, self.table, Frame::Text(i))?;
+        if !closed && rule.multiline {
+            return Err(Anomaly::UnterminatedLiteral);
+        }
+        Ok(cur.pos())
+    }
+}
+
+/// True if string form `s` opens at `rest`, given the byte before it.
+fn opens(s: &Str, rest: &[u8], prev: Option<u8>) -> bool {
+    if !rest.starts_with(s.open) {
+        return false;
+    }
+    let after_word = prev.is_some_and(is_word_byte);
+    let word_open = s.open.first().is_some_and(|&b| is_word_byte(b));
+    !((after_word && (word_open || !s.after_word))
+        || prev.is_some_and(|p| s.not_after.contains(&p)))
+}
+
+/// Haskell: true if `rest` starts with a `'` before an identifier that
+/// is not a character literal such as `'x'`, as in Template Haskell
+/// `'map` or a promoted constructor `'A`.
+fn name_quote(rest: &[u8]) -> bool {
+    let Some(c) = rest.strip_prefix(b"'").and_then(super::char_at) else {
+        return false;
+    };
+    (c.is_alphabetic() || c == '_')
+        && rest.get(1 + c.len_utf8()) != Some(&b'\'')
+}
+
+/// Lua: skips the long bracket at the cursor, `[` and `level` equals
+/// signs and `[`, through the `]` with as many equals signs and `]` that
+/// closes it. None if no long bracket opens here, else whether it closes.
+pub(super) fn long_bracket(cur: &mut Cursor<'_>) -> Option<bool> {
+    let rest = cur.rest();
+    let level = run_len(rest, 1, |b| b == b'=');
+    if rest.first() != Some(&b'[') || rest.get(level + 1) != Some(&b'[') {
+        return None;
+    }
+    cur.bump(level + 2);
+    for _ in 0..=cur.remaining() {
+        let Some(i) = memchr::memchr(b']', cur.rest()) else {
+            cur.bump(cur.remaining());
+            return Some(false);
+        };
+        cur.bump(i + 1);
+        if leading(cur.rest(), |b| b == b'=') == level
+            && cur.peek_at(level) == Some(b']')
+        {
+            cur.bump(level + 1);
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// Swift `#"..."#`, `##"""..."""##` and `#/.../#`.
+fn raw_hash(rest: &[u8]) -> Found {
+    let hashes = leading(rest, |b| b == b'#');
+    let body = rest.get(hashes..).unwrap_or_default();
+    let quote: &[u8] = if body.starts_with(b"\"\"\"") {
+        b"\"\"\""
+    } else if body.starts_with(b"\"") {
+        b"\""
+    } else if body.starts_with(b"/") && !body.starts_with(b"//") {
+        b"/"
+    } else {
+        return Found::No;
+    };
+    let mut closing = [b'#'; MAX_QUOTES + 3];
+    let Some(head) = closing.get_mut(..quote.len()) else {
+        return Found::No;
+    };
+    head.copy_from_slice(quote);
+    let Some(close) = closing.get(..quote.len() + hashes) else {
+        return Found::Open;
+    };
+    close_after(rest, hashes + quote.len(), close)
+}
+
+/// The literal of `rest` whose body starts at `from` and runs through the
+/// first `close`, which must follow.
+fn close_after(rest: &[u8], from: usize, close: &[u8]) -> Found {
+    memmem::find(rest.get(from..).unwrap_or_default(), close)
+        .map_or(Found::Open, |i| Found::Len(from + i + close.len()))
+}
+
+/// Haskell `[name|...|]`, whose body is text for the quoter. A bracket
+/// without a closing `|]` is a list comprehension such as `[x|x<-xs]`.
+fn quasi_quote(rest: &[u8]) -> Found {
+    let name = run_len(rest, 1, |b| is_word_byte(b) || b == b'.' || b == b'\'');
+    if name == 0
+        || !rest
+            .get(1)
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        || rest.get(1 + name) != Some(&b'|')
+    {
+        return Found::No;
+    }
+    let from = name + 2;
+    memmem::find(rest.get(from..).unwrap_or_default(), b"|]")
+        .map_or(Found::No, |i| Found::Len(from + i + 2))
+}
+
+/// PostgreSQL `$$...$$` and `$tag$...$tag$`. `$1` is a parameter.
+fn dollar_quote(rest: &[u8]) -> Found {
+    let tag = run_len(rest, 1, is_word_byte);
+    if rest.get(1).is_some_and(u8::is_ascii_digit)
+        || rest.get(1 + tag) != Some(&b'$')
+    {
+        return Found::No;
+    }
+    let Some(close) = rest.get(..tag + 2) else {
+        return Found::No;
+    };
+    close_after(rest, tag + 2, close)
+}
+
+/// SQLite and T-SQL `[name]`, where `]]` stands for `]`. A bracket not
+/// closed on its line, or holding another `[`, is a subscript instead.
+fn bracket_name(rest: &[u8]) -> Found {
+    let mut i = 1;
+    for _ in 0..rest.len() {
+        match rest.get(i) {
+            None | Some(b'\n' | b'\r' | b'[') => return Found::No,
+            Some(b']') if rest.get(i + 1) == Some(&b']') => i += 2,
+            Some(b']') => return bracket_agrees(rest, i),
+            Some(_) => i += 1,
+        }
+    }
+    Found::No
+}
+
+/// Checks the `[name]` of `rest` closed at `close` against the other
+/// dialects, which read code between the brackets: a quote it leaves
+/// open, or a `--` hiding the rest of a line that leaves one open, ends
+/// elsewhere for them.
+fn bracket_agrees(rest: &[u8], close: usize) -> Found {
+    let body = rest.get(1..close).unwrap_or_default();
+    let after = rest.get(close + 1..).unwrap_or_default();
+    let line = first_line(after);
+    if leaves_open(body)
+        || (memmem::find(body, b"--").is_some() && leaves_open(line))
+    {
+        Found::Ambiguous
+    } else {
+        Found::Len(close + 1)
+    }
+}
+
+/// R `r"(...)"`, `R'[...]'` and `r"--{...}--"`.
+fn r_raw(rest: &[u8]) -> Found {
+    let Some(&quote) = rest.get(1).filter(|&&q| q == b'"' || q == b'\'') else {
+        return Found::No;
+    };
+    let dashes = run_len(rest, 2, |b| b == b'-');
+    let Some(&open) = rest.get(2 + dashes).filter(|b| b"([{".contains(b))
+    else {
+        return Found::No;
+    };
+    let mut closing = [b'-'; MAX_QUOTES + 2];
+    let Some(last) = closing.get_mut(dashes + 1) else {
+        return Found::No;
+    };
+    *last = quote;
+    if let Some(first) = closing.first_mut() {
+        *first = closing_bracket(open);
+    }
+    let close = closing.get(..dashes + 2).unwrap_or_default();
+    close_after(rest, dashes + 3, close)
+}
+
+/// Offset of the first `close` in `hay` that starts a line, after
+/// indentation. `hay` begins on the opening line, which never counts.
+fn line_closer(hay: &[u8], close: &[u8]) -> Option<usize> {
+    memmem::find_iter(hay, close)
+        .find(|&i| starts_line(hay.get(..i).unwrap_or_default()))
+}
+
+/// True if `before` ends with a line break and then only indentation.
+fn starts_line(before: &[u8]) -> bool {
+    matches!(trim_end(before, is_blank).last(), Some(b'\n' | b'\r'))
+}
+
+/// Erlang sigils: `~"..."`, `~b[...]`, `~S"""..."""`. Escapes count only
+/// in `~b`, `~s` and `~` before a single quote character, and the closer
+/// never nests.
+fn erlang_sigil(rest: &[u8]) -> Found {
+    let name = run_len(rest, 1, |b| b.is_ascii_alphanumeric() || b == b'_');
+    let at = 1 + name;
+    let body = rest.get(at..).unwrap_or_default();
+    let quotes = leading(body, |b| b == b'"');
+    if quotes >= 3 {
+        let close = body.get(..quotes).unwrap_or_default();
+        return line_closer(body.get(quotes..).unwrap_or_default(), close)
+            .map_or(Found::Open, |i| Found::Len(at + 2 * quotes + i));
+    }
+    let Some(&open) = body.first().filter(|d| b"([{</|'\"`#".contains(d))
+    else {
+        return Found::No;
+    };
+    let close = closing_bracket(open);
+    let verbatim = matches!(rest.get(1..at), Some(b"B" | b"S"));
+    let mut i = 1;
+    for _ in 0..body.len() {
+        match body.get(i) {
+            None => return Found::Open,
+            Some(b'\\') if !verbatim => i += 2,
+            Some(&b) if b == close => return Found::Len(at + i + 1),
+            Some(_) => i += 1,
+        }
+    }
+    Found::Open
+}
+
+/// Elixir sigils: `~r/.../i`, `~s(...)`, `~S"""..."""`. The first
+/// closing delimiter ends the body, since brackets do not nest, and a
+/// backslash protects the next byte. Lowercase sigils hold `#{...}`
+/// code, which may contain the closing delimiter.
+fn sigil(rest: &[u8], t: &Table) -> Result<Found, Anomaly> {
+    let letters = run_len(rest, 1, |b| b.is_ascii_alphabetic());
+    if letters == 0 {
+        return Ok(Found::No);
+    }
+    let at = 1 + letters;
+    let body = rest.get(at..).unwrap_or_default();
+    let mut cur = Cursor::new(rest);
+    if body.starts_with(b"\"\"\"") || body.starts_with(b"'''") {
+        let close = body.get(..3).unwrap_or_default();
+        let Some(i) = line_closer(body.get(3..).unwrap_or_default(), close)
+        else {
+            return Ok(Found::Open);
+        };
+        cur.set(at + 3 + i + 3);
+    } else {
+        let Some(&d) = body.first().filter(|d| b"/|\"'([{<".contains(d)) else {
+            return Ok(Found::No);
+        };
+        cur.set(at + 1);
+        let interp = rest.get(1).is_some_and(u8::is_ascii_lowercase);
+        if !sigil_body(&mut cur, t, closing_bracket(d), interp)? {
+            return Ok(Found::Open);
+        }
+    }
+    cur.eat_while(|b| b.is_ascii_alphanumeric());
+    Ok(Found::Len(cur.pos()))
+}
+
+/// Skips a sigil body past `close`, following `#{...}` code if
+/// `interp`. Returns false if the input ends first.
+fn sigil_body(
+    cur: &mut Cursor<'_>,
+    t: &Table,
+    close: u8,
+    interp: bool,
+) -> Result<bool, Anomaly> {
+    const HOLE: Interp = Interp {
+        open: b"#{",
+        bracket: b'{',
+        close: b'}',
+    };
+    for _ in 0..=cur.remaining() {
+        let rest = cur.rest();
+        let Some(i) = rest
+            .iter()
+            .position(|&b| b == close || b == b'\\' || (interp && b == b'#'))
+        else {
+            cur.bump(rest.len());
+            return Ok(false);
+        };
+        cur.bump(i);
+        if cur.peek() == Some(close) {
+            cur.bump(1);
+            return Ok(true);
+        } else if cur.at(b"\\") {
+            cur.bump(1);
+            cur.skip_escaped();
+        } else if cur.at(HOLE.open) {
+            cur.bump(HOLE.open.len());
+            let code = Frame::Code {
+                interp: HOLE,
+                depth: 0,
+            };
+            if !skip_frames(cur, t, code)? {
+                return Ok(false);
+            }
+        } else {
+            cur.bump(1);
+        }
+    }
+    Ok(false)
+}
+
+/// HCL `<<EOT` and `<<-EOT` heredocs.
+fn heredoc(rest: &[u8]) -> Found {
+    let Some(after) = rest.strip_prefix(b"<<") else {
+        return Found::No;
+    };
+    let dash = usize::from(after.first() == Some(&b'-'));
+    let tail = after.get(dash..).unwrap_or_default();
+    if !tail
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+    {
+        return Found::No;
+    }
+    let len = leading(tail, |b| is_word_byte(b) || b == b'-');
+    let label = tail.get(..len).unwrap_or_default();
+    let head = 2 + dash + len;
+    let line_break = match (rest.get(head), rest.get(head + 1)) {
+        (Some(b'\r'), Some(b'\n')) => 2,
+        (Some(b'\n'), _) => 1,
+        _ => return Found::No,
+    };
+    let body = head + line_break;
+    heredoc_end(
+        rest.get(body..).unwrap_or_default(),
+        label,
+        Indent::Any,
+        Closing::Line,
+    )
+    .map_or(Found::Open, |n| Found::Len(body + n))
+}
+
+/// Swift bare regex `/.../`: no space after the opening slash, closed on
+/// the same line. Anything else is a division.
+fn regex(rest: &[u8]) -> Found {
+    if matches!(
+        rest.get(1),
+        None | Some(b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'*' | b'=' | b')')
+    ) {
+        return Found::No;
+    }
+    let mut class = false;
+    let mut i = 1;
+    for _ in 0..rest.len() {
+        match rest.get(i) {
+            None | Some(b'\n' | b'\r') => return Found::No,
+            Some(b'\\') => i += 2,
+            Some(b'[') => (class, i) = (true, i + 1),
+            Some(b']') => (class, i) = (false, i + 1),
+            Some(b'/') if !class => return Found::Len(i + 1),
+            Some(_) => i += 1,
+        }
+    }
+    Found::No
+}
+
+/// C# raw strings and Erlang triple-quoted strings: an opening run of
+/// three or more quotes, closed by a run of the same length.
+fn counted(mut cur: Cursor<'_>, rule: &Str) -> Result<usize, Anomaly> {
+    let quote = rule.quote();
+    cur.eat_while(|b| b == b'$');
+    let run = cur.eat_while(|b| b == quote);
+    let closing = [quote; MAX_QUOTES];
+    let close = closing.get(..run).ok_or(Anomaly::TooDeep)?;
+    let i = if rule.line_closer {
+        line_closer(cur.rest(), close)
+    } else {
+        memmem::find(cur.rest(), close)
+    }
+    .ok_or(Anomaly::UnterminatedLiteral)?;
+    cur.bump(i + run);
+    Ok(cur.pos())
+}
+
+/// Skips string form `rule` of `t` at the cursor, opening included, for
+/// scanners that borrow a table's string forms. Returns false if the
+/// string never closes.
+///
+/// # Errors
+///
+/// Fails if strings nest deeper than the fixed stack.
+pub fn skip_form(
+    cur: &mut Cursor<'_>,
+    t: &Table,
+    rule: usize,
+) -> Result<bool, Anomaly> {
+    let open = t.strings.get(rule).map_or(0, |s| s.open.len());
+    cur.bump(open);
+    skip_frames(cur, t, Frame::Text(rule))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Frame {
+    /// Text of string form `rule`.
+    Text(usize),
+    /// Embedded code; `depth` counts open brackets.
+    Code { interp: Interp, depth: u32 },
+}
+
+/// Skips the rest of `first`, a string text or embedded code whose
+/// opening is consumed, along with everything nested in it. Returns
+/// false if a single-line string ends at a line break or the input ends
+/// first.
+fn skip_frames(
+    cur: &mut Cursor<'_>,
+    t: &Table,
+    first: Frame,
+) -> Result<bool, Anomaly> {
+    let mut stack = [first; MAX_DEPTH];
+    let mut len: usize = 1;
+    for _ in 0..=cur.remaining() {
+        let Some(frame) =
+            len.checked_sub(1).and_then(|i| stack.get(i).copied())
+        else {
+            return Ok(true);
+        };
+        let step = match frame {
+            Frame::Text(i) => text(cur, t, i),
+            Frame::Code { interp, depth } => code(cur, t, interp, depth),
+        };
+        match step {
+            Step::Stay => {}
+            Step::Open => return Ok(false),
+            Step::Ambiguous => return Err(Anomaly::AmbiguousLiteral),
+            Step::Pop => len -= 1,
+            Step::Push(next) => {
+                *stack.get_mut(len).ok_or(Anomaly::TooDeep)? = next;
+                len += 1;
+            }
+            Step::Depth(depth) => {
+                if let Some(Frame::Code { depth: d, .. }) =
+                    len.checked_sub(1).and_then(|i| stack.get_mut(i))
+                {
+                    *d = depth;
+                }
+            }
+        }
+        if len == 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+enum Step {
+    Stay,
+    Open,
+    /// The dialects disagree on where the string ends.
+    Ambiguous,
+    Pop,
+    Push(Frame),
+    Depth(u32),
+}
+
+/// One step inside the text of string form `i`.
+fn text(cur: &mut Cursor<'_>, t: &Table, i: usize) -> Step {
+    let Some(rule) = t.strings.get(i) else {
+        return Step::Pop;
+    };
+    let close = rule.quote();
+    let backslash = matches!(rule.escape, Escape::Backslash | Escape::Both);
+    let doubled = matches!(rule.escape, Escape::Doubled | Escape::Both);
+    let rest = cur.rest();
+    let Some(n) = rest.iter().position(|&b| {
+        b == close
+            || (backslash && b == b'\\')
+            || (!rule.multiline && (b == b'\n' || b == b'\r'))
+            || rule.interp.iter().any(|x| x.open.first() == Some(&b))
+    }) else {
+        cur.bump(rest.len());
+        return Step::Open;
+    };
+    cur.bump(n);
+    let here = cur.rest();
+    if let Some(interp) = rule.interp.iter().find(|x| here.starts_with(x.open))
+    {
+        let single = interp.open.len() == 1;
+        if single && here.get(1) == interp.open.first() {
+            cur.bump(2);
+            return Step::Stay;
+        }
+        cur.bump(interp.open.len());
+        return Step::Push(Frame::Code {
+            interp: *interp,
+            depth: 0,
+        });
+    }
+    match here.first() {
+        Some(b'\\') if backslash => {
+            match unicode_escape(here).filter(|_| t.unicode_escapes) {
+                Some((len, ch)) => unicode_char(cur, rule, len, ch),
+                None => escape(cur, rule),
+            }
+        }
+        Some(b'\n' | b'\r') if !rule.multiline => Step::Open,
+        _ if here.starts_with(rule.close)
+            && (!rule.line_closer || starts_line(cur.slice(0, cur.pos()))) =>
+        {
+            let twice = here
+                .get(rule.close.len()..)
+                .is_some_and(|r| r.starts_with(rule.close));
+            if doubled && twice {
+                cur.bump(2 * rule.close.len());
+                return Step::Stay;
+            }
+            cur.bump(rule.close.len());
+            if rule.greedy {
+                cur.eat_while(|b| b == close);
+            }
+            Step::Pop
+        }
+        _ => {
+            cur.bump(1);
+            Step::Stay
+        }
+    }
+}
+
+/// One step at a backslash inside the text of string form `rule`.
+fn escape(cur: &mut Cursor<'_>, rule: &Str) -> Step {
+    let close = rule.quote();
+    let here = cur.rest();
+    cur.bump(1);
+    let both = rule.escape == Escape::Both;
+    let quote_next = here.get(1) == Some(&close);
+    let ends = both
+        && quote_next
+        && here
+            .get(2)
+            .is_none_or(|b| b.is_ascii_whitespace() || b",;)".contains(b));
+    if rule.gaps && here.get(1).is_some_and(u8::is_ascii_whitespace) {
+        cur.eat_while(|b| b.is_ascii_whitespace() || b == 0x0B);
+        if cur.peek() == Some(b'\\') {
+            cur.bump(1);
+        }
+    } else if ends {
+        let after = here.get(2..).unwrap_or_default();
+        if closes_on_line(after, close, true) {
+            return Step::Ambiguous;
+        }
+    } else {
+        // Standard SQL reads `\''` as a backslash and a doubled quote,
+        // so the string goes on where MySQL ends it.
+        let plain = here.get(3..).unwrap_or_default();
+        if both
+            && quote_next
+            && here.get(2) == Some(&close)
+            && closes_on_line(plain, close, false)
+        {
+            return Step::Ambiguous;
+        }
+        cur.skip_escaped();
+    }
+    Step::Stay
+}
+
+/// One step at a Java unicode escape of `len` bytes for `ch` inside the
+/// text of string form `rule`.
+fn unicode_char(cur: &mut Cursor<'_>, rule: &Str, len: usize, ch: u32) -> Step {
+    cur.bump(len);
+    if ch == u32::from(b'\\') {
+        // The escape sequence it starts takes the next character, which
+        // may be written as a unicode escape too.
+        match unicode_escape(cur.rest()) {
+            Some((next, _)) => cur.bump(next),
+            None => cur.skip_escaped(),
+        }
+        return Step::Stay;
+    }
+    match rule.close {
+        [close] if ch == u32::from(*close) => Step::Pop,
+        // A text block closed partly by escapes is not followed.
+        [close, ..] if ch == u32::from(*close) => Step::Ambiguous,
+        _ => Step::Stay,
+    }
+}
+
+/// Length and value of the Java unicode escape `\uXXXX`, with one or
+/// more `u`, that starts `rest`.
+fn unicode_escape(rest: &[u8]) -> Option<(usize, u32)> {
+    let tail = rest.strip_prefix(b"\\")?;
+    let us = leading(tail, |b| b == b'u');
+    let hex = tail.get(us..us + 4).filter(|_| us > 0)?;
+    Some((1 + us + 4, hex_value(hex)?))
+}
+
+/// Value of the hex digits `digits`. None if one is not a hex digit.
+pub(super) fn hex_value(digits: &[u8]) -> Option<u32> {
+    digits.iter().try_fold(0_u32, |v, &b| {
+        let d = char::from(b).to_digit(16)?;
+        v.checked_mul(16)?.checked_add(d)
+    })
+}
+
+/// Java code at a backslash: a unicode escape for a quote opens a
+/// literal that the scanner cannot see, so the file is refused.
+fn quote_in_code(rest: &[u8]) -> Found {
+    match unicode_escape(rest) {
+        Some((_, ch)) if ch == u32::from(b'"') || ch == u32::from(b'\'') => {
+            Found::Ambiguous
+        }
+        _ => Found::No,
+    }
+}
+
+/// True if a string continuing at `rest`, read with backslash escapes
+/// if `backslash`, closes with `close` before the line ends. Where MySQL
+/// and standard SQL read a backslash before a quote differently, a
+/// string that the other reading also closes on the line would end at
+/// two places on it.
+fn closes_on_line(rest: &[u8], close: u8, backslash: bool) -> bool {
+    let mut i = 0;
+    for _ in 0..rest.len() {
+        match rest.get(i) {
+            None | Some(b'\n' | b'\r') => return false,
+            Some(b'\\') if backslash => i += 2,
+            Some(&b) if b == close && rest.get(i + 1) == Some(&close) => {
+                i += 2;
+            }
+            Some(&b) if b == close => return true,
+            Some(_) => i += 1,
+        }
+    }
+    false
+}
+
+/// One step inside embedded code.
+fn code(cur: &mut Cursor<'_>, t: &Table, interp: Interp, depth: u32) -> Step {
+    let rest = cur.rest();
+    let prev = cur.prev();
+    let Some(&b) = rest.first() else {
+        return Step::Open;
+    };
+    if b == interp.close && depth == 0 {
+        cur.bump(1);
+        return Step::Pop;
+    }
+    if let Some((i, s)) = t
+        .strings
+        .iter()
+        .enumerate()
+        .find(|(_, s)| !s.counted && opens(s, rest, prev))
+    {
+        cur.bump(s.open.len());
+        return Step::Push(Frame::Text(i));
+    }
+    cur.bump(1);
+    if b == interp.close {
+        Step::Depth(depth.saturating_sub(1))
+    } else if b == interp.bracket {
+        Step::Depth(depth.saturating_add(1))
+    } else {
+        Step::Stay
+    }
+}
+
+/// The `COPY` state after `word`, in any case; `at_start` if the word
+/// starts a statement.
+fn next_copy(state: CopyState, word: &[u8], at_start: bool) -> CopyState {
+    let is = |want: &[u8]| word.eq_ignore_ascii_case(want);
+    match state {
+        CopyState::Off if at_start && is(b"copy") => CopyState::Statement,
+        CopyState::Statement | CopyState::From if is(b"from") => {
+            CopyState::From
+        }
+        CopyState::From if is(b"stdin") => CopyState::Stdin,
+        CopyState::From => CopyState::Statement,
+        other => other,
+    }
+}
+
+/// True if `line` opens a quote, a `/*` comment or a dollar quote that
+/// it does not close.
+pub(super) fn leaves_open(line: &[u8]) -> bool {
+    let mut i = 0;
+    for _ in 0..line.len() {
+        let Some(rest) = line.get(i..).filter(|r| !r.is_empty()) else {
+            return false;
+        };
+        let after_word = i
+            .checked_sub(1)
+            .and_then(|p| line.get(p))
+            .is_some_and(|&b| is_word_byte(b));
+        let (open, close): (usize, &[u8]) = match rest {
+            [b'/', b'*', ..] => (2, b"*/"),
+            [quote @ (b'\'' | b'"' | b'`'), ..] => {
+                (1, std::slice::from_ref(quote))
+            }
+            [b'$', ..] if !after_word => {
+                match dollar_quote(rest) {
+                    Found::Len(n) => i += n,
+                    Found::Open | Found::Ambiguous => return true,
+                    Found::No => i += 1,
+                }
+                continue;
+            }
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        let body = rest.get(open..).unwrap_or_default();
+        let Some(n) = memmem::find(body, close) else {
+            return true;
+        };
+        i += open + n + close.len();
+    }
+    false
+}

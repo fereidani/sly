@@ -1,0 +1,410 @@
+//! Python.
+//!
+//! Indentation is syntax, so it is rebuilt at one space per block level
+//! instead of being removed. Brackets and backslashes continue a
+//! logical line, and f-strings may nest quotes of their own kind.
+
+mod fstring;
+
+use crate::{
+    bytes::leading,
+    cursor::{ByteSet, Cursor, Run, byte_set, is_word_byte, is_word_start},
+    emit::{Emitter, Gap, Kind},
+    lang::Lang,
+    scan::{Anomaly, coding},
+};
+
+/// `CPython`'s limit on nested indentation levels.
+const MAX_INDENT: usize = 100;
+
+/// Compresses Python source into `emit`.
+///
+/// # Errors
+///
+/// Returns an [`Anomaly`] when the input cannot be compressed safely; the
+/// caller then copies the file unchanged.
+pub fn run(src: &[u8], emit: &mut Emitter<'_>) -> Result<(), Anomaly> {
+    let mut py = Python {
+        cur: Cursor::new(src),
+        emit,
+        run: Run::default(),
+        brackets: 0,
+        line_begin: true,
+        cols: [0; MAX_INDENT],
+        alts: [0; MAX_INDENT],
+        depth: 0,
+        statement: usize::MAX,
+        coding: coding::declaring_comment(Lang::Python, src),
+    };
+    py.shebang();
+    py.scan()
+}
+
+struct Python<'a, 'e, 'o> {
+    cur: Cursor<'a>,
+    emit: &'e mut Emitter<'o>,
+    run: Run,
+    /// Open brackets. Inside them a line break does not end the logical
+    /// line and indentation means nothing.
+    brackets: usize,
+    /// At the start of a physical line that may begin a logical line.
+    line_begin: bool,
+    /// Indentation stack, measured with tabs to the next multiple of 8.
+    cols: [u32; MAX_INDENT],
+    /// The same stack with tabs counted as one column; `CPython` requires
+    /// both to agree.
+    alts: [u32; MAX_INDENT],
+    depth: usize,
+    /// Offset where the code of the current logical line starts.
+    statement: usize,
+    /// Offset and kind of the comment that declares the encoding.
+    coding: Option<(usize, Kind)>,
+}
+
+impl Python<'_, '_, '_> {
+    fn scan(&mut self) -> Result<(), Anomaly> {
+        for _ in 0..=self.cur.src_len() {
+            if std::mem::take(&mut self.line_begin) {
+                self.indentation()?;
+            }
+            let Some(b) = self.cur.peek() else {
+                self.run.flush(&self.cur, self.emit);
+                return Ok(());
+            };
+            let before = self.cur.pos();
+            self.step(b)?;
+            debug_assert!(self.cur.pos() > before, "scanner must advance");
+        }
+        Err(Anomaly::Stalled)
+    }
+
+    fn shebang(&mut self) {
+        if self.cur.at(b"#!") {
+            self.cur.set(self.cur.line_end(true));
+            // The `#!` line may itself declare the encoding.
+            let kind = match self.coding {
+                Some((0, kind)) => kind,
+                _ => Kind::Directive,
+            };
+            self.emit.comment(self.cur.since(0), kind, Gap::Space);
+        }
+    }
+
+    fn step(&mut self, b: u8) -> Result<(), Anomaly> {
+        match b {
+            b' ' | b'\t' | 0x0C => {
+                self.run.flush(&self.cur, self.emit);
+                self.cur.eat_while(|b| matches!(b, b' ' | b'\t' | 0x0C));
+                self.emit.space();
+            }
+            b'\n' | b'\r' => {
+                self.run.flush(&self.cur, self.emit);
+                self.cur.eat_line_break(true);
+                self.line_begin = self.brackets == 0;
+                self.emit.newline();
+            }
+            b'#' => self.comment()?,
+            b'\\' => self.backslash(),
+            b'"' | b'\'' => self.string(self.cur.pos(), false)?,
+            b'(' | b'[' | b'{' | b')' | b']' | b'}' => {
+                self.brackets = if matches!(b, b'(' | b'[' | b'{') {
+                    self.brackets.saturating_add(1)
+                } else {
+                    self.brackets.saturating_sub(1)
+                };
+                self.run.eat(&mut self.cur, 1);
+            }
+            b if is_word_start(b) => self.word()?,
+            _ => {
+                self.run.eat(&mut self.cur, 1);
+                self.cur.eat_while(|b| !SPECIAL.contains(b));
+            }
+        }
+        Ok(())
+    }
+
+    /// Measures a line's indentation the way `CPython`'s tokenizer does and
+    /// passes the block depth to the emitter. Blank and comment-only lines
+    /// do not count.
+    fn indentation(&mut self) -> Result<(), Anomaly> {
+        let (mut col, mut alt) = (0u32, 0u32);
+        for _ in 0..=self.cur.remaining() {
+            match self.cur.peek() {
+                Some(b' ') => {
+                    col = col.saturating_add(1);
+                    alt = alt.saturating_add(1);
+                }
+                Some(b'\t') => {
+                    col = (col / 8).saturating_add(1).saturating_mul(8);
+                    alt = alt.saturating_add(1);
+                }
+                Some(0x0C) => (col, alt) = (0, 0),
+                _ => break,
+            }
+            self.cur.bump(1);
+        }
+        if matches!(self.cur.peek(), None | Some(b'#' | b'\n' | b'\r')) {
+            return Ok(());
+        }
+        self.track(col, alt)?;
+        self.statement = self.cur.pos();
+        self.emit
+            .indent(u16::try_from(self.depth).unwrap_or(u16::MAX));
+        Ok(())
+    }
+
+    /// Pushes or pops the indentation stack, rejecting the inputs `CPython`
+    /// rejects so that no indentation error is silently repaired.
+    fn track(&mut self, col: u32, alt: u32) -> Result<(), Anomaly> {
+        let top = |s: &Self| {
+            (
+                s.cols.get(s.depth).copied().unwrap_or(0),
+                s.alts.get(s.depth).copied().unwrap_or(0),
+            )
+        };
+        let (top_col, top_alt) = top(self);
+        if col > top_col {
+            if alt <= top_alt {
+                return Err(Anomaly::Indentation);
+            }
+            let depth = self.depth + 1;
+            let (Some(c), Some(a)) =
+                (self.cols.get_mut(depth), self.alts.get_mut(depth))
+            else {
+                return Err(Anomaly::TooDeep);
+            };
+            (*c, *a) = (col, alt);
+            self.depth = depth;
+            return Ok(());
+        }
+        for _ in 0..MAX_INDENT {
+            if self.depth == 0 || col >= top(self).0 {
+                break;
+            }
+            self.depth -= 1;
+        }
+        if top(self) == (col, alt) {
+            Ok(())
+        } else {
+            Err(Anomaly::Indentation)
+        }
+    }
+
+    /// A comment. One that is kept but does not declare the encoding
+    /// must not read as a declaration either, since dropping the
+    /// comments above it may move it to the first line.
+    fn comment(&mut self) -> Result<(), Anomaly> {
+        self.run.flush(&self.cur, self.emit);
+        let start = self.cur.pos();
+        self.cur.set(self.cur.line_end(true));
+        let text = self.cur.since(start);
+        let body = text.get(1..).unwrap_or_default().trim_ascii_start();
+        let kind = match self.coding {
+            Some((at, kind)) if at == start => kind,
+            _ if body.starts_with(b"type:") => Kind::Directive,
+            _ => Kind::Plain,
+        };
+        if kind == Kind::Directive
+            && self.emit.keeps(kind)
+            && coding::would_declare(Lang::Python, text)
+            && self.coding.is_none_or(|(at, _)| at != start)
+        {
+            return Err(Anomaly::Encoding);
+        }
+        self.emit.comment(text, kind, Gap::Space);
+        Ok(())
+    }
+
+    /// A backslash before a line break continues the logical line. One
+    /// followed by blanks and then a line break is a syntax error, so the
+    /// blanks are kept rather than turning it into a continuation.
+    fn backslash(&mut self) {
+        let rest = self.cur.rest();
+        let blanks = leading(rest.get(1..).unwrap_or_default(), |b| {
+            matches!(b, b' ' | b'\t' | 0x0C)
+        });
+        let breaks = matches!(rest.get(1 + blanks), Some(b'\n' | b'\r'));
+        self.run.flush(&self.cur, self.emit);
+        if breaks && blanks == 0 {
+            self.cur.bump(1);
+            self.cur.eat_line_break(true);
+            self.emit.splice();
+        } else if breaks {
+            self.cur.copy(1 + blanks, self.emit);
+        } else {
+            self.run.eat(&mut self.cur, 1);
+        }
+    }
+
+    /// An identifier, which may prefix a string such as `rb"..."`.
+    fn word(&mut self) -> Result<(), Anomaly> {
+        let start = self.cur.pos();
+        self.cur.eat_while(is_word_byte);
+        if matches!(self.cur.peek(), Some(b'"' | b'\''))
+            && let Some(fmt) = prefix(self.cur.since(start))
+        {
+            return self.string(start, fmt);
+        }
+        self.run.mark(start);
+        Ok(())
+    }
+
+    /// A string whose prefix starts at `start`; the cursor is on the
+    /// opening quote.
+    fn string(&mut self, start: usize, fmt: bool) -> Result<(), Anomaly> {
+        self.run.flush_until(&self.cur, start, self.emit);
+        let raw = is_raw(self.cur.since(start));
+        let Some((quote, triple)) = open_quote(&mut self.cur) else {
+            return Ok(());
+        };
+        if fmt {
+            fstring::skip(&mut self.cur, quote, triple, raw)?;
+        } else if !skip_plain(&mut self.cur, quote, triple) && triple {
+            return Err(Anomaly::UnterminatedLiteral);
+        } else if start == self.statement && self.drops_docstring() {
+            self.emit
+                .comment(self.cur.since(start), Kind::Doc, Gap::Space);
+            return Ok(());
+        }
+        self.emit.literal(self.cur.since(start));
+        Ok(())
+    }
+
+    /// Called after a string that starts a logical line. If the line holds
+    /// only strings, it is a docstring or a string statement that does
+    /// nothing, and the cursor moves past it so it can be dropped. One that
+    /// is the last statement of its block stays, since its block may hold
+    /// nothing else and an empty block is a syntax error.
+    fn drops_docstring(&mut self) -> bool {
+        if self.brackets > 0 || self.emit.keeps(Kind::Doc) {
+            return false;
+        }
+        let mut probe = self.cur;
+        for _ in 0..=probe.remaining() {
+            probe.eat_while(|b| matches!(b, b' ' | b'\t' | 0x0C));
+            let start = probe.pos();
+            probe.eat_while(is_word_byte);
+            if !matches!(probe.peek(), Some(b'"' | b'\'')) {
+                probe.set(start);
+                break;
+            }
+            if prefix(probe.since(start)) != Some(false) && probe.pos() != start
+            {
+                return false;
+            }
+            let Some((quote, triple)) = open_quote(&mut probe) else {
+                return false;
+            };
+            if !skip_plain(&mut probe, quote, triple) {
+                return false;
+            }
+        }
+        if !matches!(probe.peek(), None | Some(b'#' | b'\n' | b'\r')) {
+            return false;
+        }
+        if !self.block_goes_on(probe) {
+            return false;
+        }
+        self.cur = probe;
+        true
+    }
+
+    /// True if the next line with code after the one at `probe` is
+    /// indented like the current block, so the block does not end here.
+    fn block_goes_on(&self, mut probe: Cursor<'_>) -> bool {
+        let want = self.cols.get(self.depth).copied().unwrap_or(0);
+        for _ in 0..=probe.remaining() {
+            probe.set(probe.line_end(true));
+            if !probe.eat_line_break(true) {
+                return false;
+            }
+            let mut col = 0u32;
+            for _ in 0..=probe.remaining() {
+                match probe.peek() {
+                    Some(b' ') => col = col.saturating_add(1),
+                    Some(b'\t') => {
+                        col = (col / 8).saturating_add(1).saturating_mul(8);
+                    }
+                    Some(0x0C) => col = 0,
+                    _ => break,
+                }
+                probe.bump(1);
+            }
+            if !matches!(probe.peek(), None | Some(b'#' | b'\n' | b'\r')) {
+                return col == want;
+            }
+            if probe.is_eof() {
+                return false;
+            }
+        }
+        false
+    }
+}
+
+/// Skips a string without replacement fields whose opening quotes are
+/// consumed. A backslash protects the next byte even in raw strings.
+/// A single-quoted string stops before the line break if unterminated.
+fn skip_plain(cur: &mut Cursor<'_>, quote: u8, triple: bool) -> bool {
+    if !triple {
+        return cur.skip_quoted(quote, true, false);
+    }
+    for _ in 0..=cur.remaining() {
+        if !cur.skip_quoted(quote, true, true) {
+            return false;
+        }
+        if cur.at(&[quote, quote]) {
+            cur.bump(2);
+            return true;
+        }
+    }
+    false
+}
+
+/// Consumes the opening quote or triple quote at the cursor and returns
+/// the quote byte and whether it is tripled.
+fn open_quote(cur: &mut Cursor<'_>) -> Option<(u8, bool)> {
+    let quote = cur.peek()?;
+    let triple = cur.at(&[quote; 3]);
+    cur.bump(if triple { 3 } else { 1 });
+    Some((quote, triple))
+}
+
+/// True if a string prefix makes a raw string.
+fn is_raw(prefix: &[u8]) -> bool {
+    prefix.iter().any(|b| b.eq_ignore_ascii_case(&b'r'))
+}
+
+/// For a valid string prefix, returns whether it makes an f-string or a
+/// t-string.
+fn prefix(word: &[u8]) -> Option<bool> {
+    let mut lower = [0u8; 2];
+    if word.len() > lower.len() {
+        return None;
+    }
+    for (slot, b) in lower.iter_mut().zip(word) {
+        *slot = b.to_ascii_lowercase();
+    }
+    match lower.get(..word.len())? {
+        b"r" | b"u" | b"b" | b"br" | b"rb" | b"ur" => Some(false),
+        b"f" | b"t" | b"fr" | b"rf" | b"tr" | b"rt" => Some(true),
+        _ => None,
+    }
+}
+
+const SPECIAL: ByteSet = byte_set!(|b| matches!(
+    b,
+    b' ' | b'\t'
+        | 0x0C
+        | b'\n'
+        | b'\r'
+        | b'#'
+        | b'\\'
+        | b'"'
+        | b'\''
+        | b'('
+        | b'['
+        | b'{'
+        | b')'
+        | b']'
+        | b'}'
+) || is_word_start(b));

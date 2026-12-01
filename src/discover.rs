@@ -1,0 +1,275 @@
+//! Picks the files to compress: walks directories with gitignore rules,
+//! maps extensions to languages, and orders the result by path so the
+//! output is the same on every run.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result};
+use ignore::{WalkBuilder, overrides::OverrideBuilder};
+
+use crate::lang::{Lang, extension};
+
+/// Where an input is read from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// Standard input.
+    Stdin,
+    /// A file on disk.
+    File(PathBuf),
+}
+
+/// One input to compress.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Where to read it.
+    pub source: Source,
+    /// Path shown in the output, with `/` separators.
+    pub display: String,
+    /// Scanner to use.
+    pub lang: Lang,
+}
+
+impl Entry {
+    fn file(path: &Path, lang: Lang) -> Self {
+        Self {
+            source: Source::File(path.to_path_buf()),
+            display: display(path),
+            lang,
+        }
+    }
+}
+
+/// Rules for choosing inputs.
+#[derive(Clone, Debug, Default)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct Selection {
+    /// Files and directories to read; `-` is standard input.
+    pub paths: Vec<PathBuf>,
+    /// Language for standard input and for files named explicitly.
+    pub lang: Option<Lang>,
+    /// Extensions to include while walking; empty includes every known
+    /// one.
+    pub exts: Vec<String>,
+    /// Extra extension mappings, consulted before the defaults.
+    pub map: Vec<(String, Lang)>,
+    /// Globs to leave out while walking.
+    pub excludes: Vec<String>,
+    /// Include hidden files and directories.
+    pub hidden: bool,
+    /// Ignore `.gitignore`, `.ignore` and git exclude files.
+    pub no_ignore: bool,
+    /// Canonical path of the output file, which is never read back.
+    pub skip: Option<PathBuf>,
+}
+
+impl Selection {
+    /// Appends the selected inputs to `entries`, sorted by display path
+    /// and without duplicates. Problems with single directory entries go
+    /// to `warnings`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a named path cannot be read, if standard input is used
+    /// without a language, if an explicit file has no known language, or
+    /// if an exclude glob is invalid.
+    pub fn collect(
+        &self,
+        entries: &mut Vec<Entry>,
+        warnings: &mut Vec<String>,
+    ) -> Result<()> {
+        for path in &self.paths {
+            if path.as_os_str() == "-" {
+                let lang =
+                    self.lang.context("reading standard input needs --lang")?;
+                entries.push(Entry {
+                    source: Source::Stdin,
+                    display: "<stdin>".to_owned(),
+                    lang,
+                });
+                continue;
+            }
+            let meta = fs::metadata(path)
+                .with_context(|| format!("cannot read {}", path.display()))?;
+            if meta.is_dir() {
+                self.walk(path, entries, warnings)?;
+                continue;
+            }
+            let lang = self.lang.or_else(|| self.lang_of(path)).with_context(
+                || {
+                    format!(
+                        "cannot tell the language of {}; use --lang or --map",
+                        path.display()
+                    )
+                },
+            )?;
+            entries.push(Entry::file(path, lang));
+        }
+        entries.sort_by(|a, b| a.display.cmp(&b.display));
+        entries.dedup_by(|a, b| a.display == b.display);
+        drop_aliases(entries);
+        Ok(())
+    }
+
+    fn walk(
+        &self,
+        root: &Path,
+        entries: &mut Vec<Entry>,
+        warnings: &mut Vec<String>,
+    ) -> Result<()> {
+        let mut overrides = OverrideBuilder::new(root);
+        for glob in &self.excludes {
+            overrides
+                .add(&format!("!{glob}"))
+                .with_context(|| format!("invalid exclude glob `{glob}`"))?;
+        }
+        let respect = !self.no_ignore;
+        let walker = WalkBuilder::new(root)
+            .hidden(!self.hidden)
+            .ignore(respect)
+            .git_ignore(respect)
+            .git_global(respect)
+            .git_exclude(respect)
+            .parents(respect)
+            .follow_links(false)
+            .overrides(overrides.build()?)
+            .build();
+        for item in walker {
+            let dirent = match item {
+                Ok(dirent) => dirent,
+                Err(err) => {
+                    warnings.push(err.to_string());
+                    continue;
+                }
+            };
+            let path = dirent.path();
+            if !dirent.file_type().is_some_and(|t| t.is_file())
+                || !self.wanted(path)
+                || self.is_output(path)
+            {
+                continue;
+            }
+            if let Some(lang) = self.lang_of(path) {
+                entries.push(Entry::file(path, lang));
+            }
+        }
+        Ok(())
+    }
+
+    /// Language of `path` from the user's mappings for its extension,
+    /// then the defaults for its whole name and for its extension.
+    fn lang_of(&self, path: &Path) -> Option<Lang> {
+        let ext = extension(path);
+        ext.and_then(|ext| {
+            self.map
+                .iter()
+                .find(|(e, _)| e == ext)
+                .or_else(|| {
+                    self.map.iter().find(|(e, _)| e.eq_ignore_ascii_case(ext))
+                })
+                .map(|&(_, lang)| lang)
+        })
+        .or_else(|| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .and_then(Lang::from_file_name)
+        })
+        .or_else(|| ext.and_then(Lang::from_extension))
+    }
+
+    fn wanted(&self, path: &Path) -> bool {
+        self.exts.is_empty()
+            || extension(path).is_some_and(|ext| {
+                self.exts.iter().any(|want| want.eq_ignore_ascii_case(ext))
+            })
+    }
+
+    fn is_output(&self, path: &Path) -> bool {
+        let Some(skip) = &self.skip else {
+            return false;
+        };
+        skip.file_name() == path.file_name()
+            && fs::canonicalize(path).is_ok_and(|p| &p == skip)
+    }
+}
+
+/// Removes files already listed under another path, such as `sub/../a.c`
+/// next to `a.c`, keeping the first in display order. `entries` must be
+/// sorted by display path.
+///
+/// Two paths can only resolve to the same canonical path if they name the
+/// same file, so only entries that share a file identity are resolved;
+/// one `stat` per file is far cheaper than resolving every path.
+fn drop_aliases(entries: &mut Vec<Entry>) {
+    let mut ids: Vec<(FileId, usize)> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, entry)| match &entry.source {
+            Source::File(path) => file_id(path).map(|id| (id, i)),
+            Source::Stdin => None,
+        })
+        .collect();
+    ids.sort_unstable();
+    let mut alias = vec![false; entries.len()];
+    let mut keys: Vec<(PathBuf, usize)> = Vec::new();
+    for group in ids.chunk_by(|a, b| a.0 == b.0).filter(|g| g.len() > 1) {
+        keys.clear();
+        keys.extend(group.iter().filter_map(|&(_, i)| {
+            match &entries.get(i)?.source {
+                Source::File(path) => {
+                    fs::canonicalize(path).ok().map(|c| (c, i))
+                }
+                Source::Stdin => None,
+            }
+        }));
+        keys.sort_unstable();
+        for pair in keys.windows(2) {
+            if let [(a, _), (b, later)] = pair
+                && a == b
+                && let Some(slot) = alias.get_mut(*later)
+            {
+                *slot = true;
+            }
+        }
+    }
+    let mut flags = alias.into_iter();
+    entries.retain(|_| !flags.next().unwrap_or(false));
+}
+
+/// What identifies a file regardless of the path that reaches it.
+#[cfg(unix)]
+type FileId = (u64, u64);
+
+/// Device and inode of the file `path` resolves to.
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+/// Without a portable file identity, every file shares one, so every
+/// path is resolved.
+#[cfg(not(unix))]
+type FileId = ();
+
+#[cfg(not(unix))]
+fn file_id(_path: &Path) -> Option<FileId> {
+    Some(())
+}
+
+/// The path as shown in the output: lossy UTF-8, `/` separators, no
+/// leading `./`.
+#[must_use]
+pub fn display(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let text = if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    };
+    text.strip_prefix("./")
+        .map_or_else(|| text.clone(), str::to_owned)
+}
