@@ -174,6 +174,7 @@ grammars, among others.
 | Scripting      | Python, Ruby, Perl, Lua, shell and Bash, PowerShell, R, Julia                    |
 | Functional     | Haskell, OCaml, Elixir, Erlang, Common Lisp, Scheme, Racket, Emacs Lisp, Clojure |
 | Data and build | JSON, TOML, YAML, XML, HCL and Terraform, Nix, SQL, Make, CMake, Dockerfile      |
+| Shaders        | GLSL, HLSL and Cg, WGSL, Slang, Metal                                            |
 
 `--map` assigns any other extension to one of these languages.
 

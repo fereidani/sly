@@ -128,6 +128,16 @@ pub enum Lang {
     Elisp,
     /// Clojure, `ClojureScript` and EDN.
     Clojure,
+    /// GLSL, including OpenGL ES and Vulkan GLSL.
+    Glsl,
+    /// HLSL, including Cg and Unreal shader files.
+    Hlsl,
+    /// The Metal Shading Language.
+    Metal,
+    /// Slang.
+    Slang,
+    /// WGSL, the WebGPU Shading Language.
+    Wgsl,
 }
 
 /// Per-language facts, in [`Lang::ALL`] order.
@@ -189,7 +199,7 @@ impl Info {
     }
 }
 
-const INFO: [Info; 60] = [
+const INFO: [Info; 65] = [
     info(Lang::Rust, "rust", Join::Brackets),
     info(Lang::C, "c", Join::Brackets).word(b"$"),
     info(Lang::Cpp, "cpp", Join::Brackets).word(b"$"),
@@ -288,6 +298,11 @@ const INFO: [Info; 60] = [
     info(Lang::Scheme, "scheme", Join::Never).not_tight(),
     info(Lang::Elisp, "elisp", Join::Never).not_tight(),
     info(Lang::Clojure, "clojure", Join::Never).not_tight(),
+    info(Lang::Glsl, "glsl", Join::Brackets).word(b"$"),
+    info(Lang::Hlsl, "hlsl", Join::Brackets).word(b"$"),
+    info(Lang::Metal, "metal", Join::Brackets).word(b"$"),
+    info(Lang::Slang, "slang", Join::Brackets).word(b"$"),
+    info(Lang::Wgsl, "wgsl", Join::Brackets),
 ];
 
 /// Default extension table. Lookups try the exact spelling first and then
@@ -449,6 +464,36 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     ("cljs", Lang::Clojure),
     ("cljc", Lang::Clojure),
     ("edn", Lang::Clojure),
+    ("glsl", Lang::Glsl),
+    ("vert", Lang::Glsl),
+    ("frag", Lang::Glsl),
+    ("geom", Lang::Glsl),
+    ("tesc", Lang::Glsl),
+    ("tese", Lang::Glsl),
+    ("comp", Lang::Glsl),
+    ("mesh", Lang::Glsl),
+    ("task", Lang::Glsl),
+    ("rgen", Lang::Glsl),
+    ("rint", Lang::Glsl),
+    ("rahit", Lang::Glsl),
+    ("rchit", Lang::Glsl),
+    ("rmiss", Lang::Glsl),
+    ("rcall", Lang::Glsl),
+    ("vsh", Lang::Glsl),
+    ("fsh", Lang::Glsl),
+    ("gsh", Lang::Glsl),
+    ("hlsl", Lang::Hlsl),
+    ("hlsli", Lang::Hlsl),
+    ("fx", Lang::Hlsl),
+    ("fxh", Lang::Hlsl),
+    ("cg", Lang::Hlsl),
+    ("cginc", Lang::Hlsl),
+    ("usf", Lang::Hlsl),
+    ("ush", Lang::Hlsl),
+    ("metal", Lang::Metal),
+    ("slang", Lang::Slang),
+    ("slangh", Lang::Slang),
+    ("wgsl", Lang::Wgsl),
 ];
 
 /// Files known by their whole name, which wins over the extension.
@@ -474,6 +519,8 @@ const FILE_NAMES: &[(&str, Lang)] = &[
     ("makefile", Lang::Make),
     ("GNUmakefile", Lang::Make),
     ("BSDmakefile", Lang::Make),
+    // PHP extensions keep make fragments under this name.
+    ("Makefile.frag", Lang::Make),
     ("CMakeLists.txt", Lang::CMake),
     ("Dockerfile", Lang::Dockerfile),
     ("dockerfile", Lang::Dockerfile),
@@ -576,6 +623,9 @@ const ALIASES: &[(&str, Lang)] = &[
     ("cljs", Lang::Clojure),
     ("clojurescript", Lang::Clojure),
     ("edn", Lang::Clojure),
+    ("cg", Lang::Hlsl),
+    ("msl", Lang::Metal),
+    ("webgpu", Lang::Wgsl),
 ];
 
 // `Lang::info` indexes `INFO` by discriminant, so the orders must agree.
@@ -657,7 +707,16 @@ impl Lang {
     /// True if the C preprocessor runs over the source.
     #[must_use]
     pub(crate) const fn preprocessor(self) -> bool {
-        matches!(self, Self::C | Self::Cpp | Self::ObjC)
+        matches!(
+            self,
+            Self::C
+                | Self::Cpp
+                | Self::ObjC
+                | Self::Glsl
+                | Self::Hlsl
+                | Self::Metal
+                | Self::Slang
+        )
     }
 
     /// True if a binary operator must have the same spacing on both

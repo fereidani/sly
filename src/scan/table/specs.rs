@@ -3,7 +3,7 @@
 use super::{BASE, Block, Escape, Interp, Layout, Line, Nesting, Str, Table};
 use crate::{
     emit::{Gap, Kind},
-    scan::is_doc_comment,
+    scan::{Anomaly, is_doc_comment},
 };
 
 const SLASHES: Line = Line {
@@ -552,3 +552,28 @@ pub const LESS: Table = Table {
     kind: css_kind,
     ..BASE
 };
+
+/// WGSL. Block comments nest and there are no strings, but engines run a
+/// preprocessor over it whose `#` lines stand alone and whose import paths
+/// may be quoted.
+pub const WGSL: Table = Table {
+    strings: &[quoted(b"\"")],
+    directives: true,
+    check: wgsl_breaks,
+    ..C_STYLE_NESTED
+};
+
+/// WGSL also ends a line comment at a vertical tab, form feed, U+0085,
+/// U+2028 or U+2029, which the table scanner reads within the line, so a
+/// file holding one is refused.
+fn wgsl_breaks(src: &[u8]) -> Result<(), Anomaly> {
+    let unicode = [&b"\xC2\x85"[..], b"\xE2\x80\xA8", b"\xE2\x80\xA9"];
+    if memchr::memchr2(0x0B, 0x0C, src).is_some()
+        || unicode
+            .iter()
+            .any(|b| memchr::memmem::find(src, b).is_some())
+    {
+        return Err(Anomaly::AmbiguousComment);
+    }
+    Ok(())
+}

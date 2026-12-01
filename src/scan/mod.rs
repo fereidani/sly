@@ -123,6 +123,11 @@ pub fn run(
         Lang::Scheme => lisp::run(src, lisp::Dialect::Scheme, emit),
         Lang::Elisp => lisp::run(src, lisp::Dialect::Emacs, emit),
         Lang::Clojure => lisp::run(src, lisp::Dialect::Clojure, emit),
+        Lang::Glsl => c::run(src, c::Dialect::Glsl, emit),
+        Lang::Hlsl | Lang::Metal | Lang::Slang => {
+            c::run(src, c::Dialect::Cpp, emit)
+        }
+        Lang::Wgsl => table::run(src, &specs::WGSL, emit),
     }
 }
 

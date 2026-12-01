@@ -175,7 +175,7 @@ pub struct Table {
     /// Prefix that makes the rest of the line a literal (Zig `\\`).
     pub line_literal: Option<&'static [u8]>,
     /// A line starting with `#` is a compiler directive that only a line
-    /// break ends (C#, Swift).
+    /// break ends (C#, Swift, and the preprocessors WGSL engines run).
     pub directives: bool,
     /// PostgreSQL `COPY ... FROM stdin;` is followed by data rows up to a
     /// line holding `\.`.
@@ -211,6 +211,9 @@ pub struct Table {
     /// where it ends. Where a statement may start, every dialect that
     /// accepts the file reads a comment.
     pub dialect_line: fn(&[u8]) -> bool,
+    /// Refuses a file the table cannot read safely, so that it is copied
+    /// unchanged.
+    pub check: fn(&[u8]) -> Result<(), Anomaly>,
 }
 
 /// Defaults that language tables override.
@@ -245,6 +248,7 @@ pub const BASE: Table = Table {
     kind: |_| Kind::Plain,
     keep: |_| false,
     dialect_line: |_| false,
+    check: |_| Ok(()),
 };
 
 /// Compresses `src` as described by `table` into `emit`.
@@ -258,6 +262,7 @@ pub fn run(
     table: &Table,
     emit: &mut Emitter<'_>,
 ) -> Result<(), Anomaly> {
+    (table.check)(src)?;
     let mut scanner = Scanner {
         cur: Cursor::new(src),
         emit,

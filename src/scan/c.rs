@@ -1,4 +1,6 @@
-//! C and C++. A backslash before a line break splices lines anywhere,
+//! C and C++, and the shader languages built on their preprocessor:
+//! GLSL, HLSL, Metal and Slang. A backslash before a line break splices
+//! lines anywhere,
 //! even inside a comment opener or closer; a directive ends at its line
 //! break; `#include` takes a header name; raw strings choose their own
 //! delimiter; and `'` can separate digits, as in C23 and C++14.
@@ -6,7 +8,7 @@
 //! A comment becomes one space, exactly as in translation phase 3, so a
 //! comment that spans lines never ends a directive early.
 
-use memchr::{memchr, memchr_iter, memmem, memrchr};
+use memchr::{memchr, memchr_iter, memchr2, memmem, memrchr};
 
 use crate::{
     bytes::{is_blank, leading, trim_end, trim_start},
@@ -25,6 +27,8 @@ pub enum Dialect {
     C,
     /// C++, where `import` at the start of a line may take a header name.
     Cpp,
+    /// GLSL, which splices lines only since versions 4.20 and ES 3.00.
+    Glsl,
 }
 
 /// What the next token may be, for the header names that `#include`,
@@ -55,6 +59,9 @@ pub fn run(
     dialect: Dialect,
     emit: &mut Emitter<'_>,
 ) -> Result<(), Anomaly> {
+    if dialect == Dialect::Glsl && foreign(src) {
+        return Err(Anomaly::OtherLanguage);
+    }
     let mut c = C {
         cur: Cursor::new(src),
         emit,
@@ -235,20 +242,25 @@ impl C<'_, '_, '_> {
         // After a stray backslash the comment must stay: without it the
         // backslash would reach the line end and splice two lines. A
         // comment ending in the trigraph `??/` stays too, since with
-        // trigraphs enabled it continues on the next line.
+        // trigraphs enabled it continues on the next line, and so does a
+        // GLSL comment that a splice continues, since older versions end
+        // it at its first line.
         let before = trim_end(self.cur.slice(0, start), is_blank);
         let stray = before.ends_with(b"\\");
         let trigraph =
             trim_end(self.cur.since(start), is_blank).ends_with(b"??/");
+        let versioned = self.dialect == Dialect::Glsl
+            && memchr2(b'\n', b'\r', self.cur.since(start)).is_some();
+        let exact = stray || trigraph || versioned;
         let kind = classify(self.cur.since(start));
-        if stray || trigraph || self.emit.keeps(kind) {
+        if exact || self.emit.keeps(kind) {
             self.end_before_blank_line(start);
         }
         if trigraph {
             self.take_blank_line();
         }
         let text = self.cur.since(start);
-        if stray || trigraph {
+        if exact {
             self.emit.literal(text);
             self.emit.keep_break();
         } else {
@@ -319,7 +331,8 @@ impl C<'_, '_, '_> {
     }
 
     /// Skips a block comment body up to a `*/`, which splices may divide.
-    /// A trigraph splice there makes the end depend on the mode.
+    /// A trigraph splice there makes the end depend on the mode, and any
+    /// splice there makes it depend on the GLSL version.
     fn skip_block_comment(&mut self) -> Result<(), Anomaly> {
         for _ in 0..=self.cur.remaining() {
             let rest = self.cur.rest();
@@ -333,6 +346,9 @@ impl C<'_, '_, '_> {
             }
             let n = splices_len(after);
             if after.get(n) == Some(&b'/') {
+                if n > 0 && self.dialect == Dialect::Glsl {
+                    return Err(Anomaly::AmbiguousComment);
+                }
                 self.cur.bump(star + n + 2);
                 return Ok(());
             }
@@ -547,6 +563,46 @@ fn classify(text: &[u8]) -> Kind {
     } else {
         Kind::Plain
     }
+}
+
+/// Directives that GLSL and its include extensions accept.
+const GLSL_DIRECTIVES: [&[u8]; 14] = [
+    b"define",
+    b"undef",
+    b"if",
+    b"ifdef",
+    b"ifndef",
+    b"else",
+    b"elif",
+    b"endif",
+    b"error",
+    b"pragma",
+    b"extension",
+    b"version",
+    b"line",
+    b"include",
+];
+
+/// True if `src` is not GLSL but a file that shares a shader extension,
+/// such as a makefile fragment or a shell script: it starts with `#!`, or
+/// a line holds `#`, blanks and a word that names no directive. A word
+/// right after the `#` passes, since engines such as Godot add directives
+/// of their own.
+fn foreign(src: &[u8]) -> bool {
+    src.starts_with(b"#!")
+        || src.split(|&b| b == b'\n').any(|line| {
+            let Some(after) = trim_start(line, is_blank).strip_prefix(b"#")
+            else {
+                return false;
+            };
+            let word = trim_start(after, is_blank);
+            let name = word
+                .get(..leading(word, |b| b.is_ascii_alphabetic()))
+                .unwrap_or_default();
+            word.len() < after.len()
+                && !name.is_empty()
+                && !GLSL_DIRECTIVES.contains(&name)
+        })
 }
 
 /// Comments GCC's `-Wimplicit-fallthrough` honors, and clang-tidy
