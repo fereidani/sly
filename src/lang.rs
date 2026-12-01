@@ -142,6 +142,8 @@ pub enum Lang {
     Slang,
     /// WGSL, the WebGPU Shading Language.
     Wgsl,
+    /// Unity `ShaderLab`, with its embedded HLSL and Cg programs.
+    ShaderLab,
 }
 
 /// Per-language facts, in [`Lang::ALL`] order.
@@ -203,7 +205,7 @@ impl Info {
     }
 }
 
-const INFO: [Info; 67] = [
+const INFO: [Info; 68] = [
     info(Lang::Rust, "rust", Join::Brackets),
     info(Lang::C, "c", Join::Brackets).word(b"$"),
     info(Lang::Cpp, "cpp", Join::Brackets).word(b"$"),
@@ -309,6 +311,7 @@ const INFO: [Info; 67] = [
     info(Lang::Metal, "metal", Join::Brackets).word(b"$"),
     info(Lang::Slang, "slang", Join::Brackets).word(b"$"),
     info(Lang::Wgsl, "wgsl", Join::Brackets),
+    info(Lang::ShaderLab, "shaderlab", Join::Brackets).word(b"$"),
 ];
 
 /// Default extension table. Lookups try the exact spelling first and then
@@ -525,6 +528,7 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     ("slang", Lang::Slang),
     ("slangh", Lang::Slang),
     ("wgsl", Lang::Wgsl),
+    ("shader", Lang::ShaderLab),
 ];
 
 /// Files known by their whole name, which wins over the extension.
@@ -669,6 +673,7 @@ const ALIASES: &[(&str, Lang)] = &[
     ("webgpu", Lang::Wgsl),
     ("starlark", Lang::Python),
     ("bazel", Lang::Python),
+    ("unity-shader", Lang::ShaderLab),
     ("bat", Lang::Batch),
     ("cmd", Lang::Batch),
     ("batchfile", Lang::Batch),
@@ -763,6 +768,7 @@ impl Lang {
                 | Self::Hlsl
                 | Self::Metal
                 | Self::Slang
+                | Self::ShaderLab
         )
     }
 

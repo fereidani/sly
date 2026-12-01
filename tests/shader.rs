@@ -121,6 +121,15 @@ fn wgsl_tight_keeps_operators_apart() {
 }
 
 #[test]
+fn shaderlab_blocks_and_embedded_programs() {
+    let src = "Shader \"Custom/Tint\" {\n    Properties { _Color (\"Color\", Color) = (1,1,1,1) } // tint\n    SubShader {\n        Pass {\n            CGPROGRAM\n            #pragma vertex vert\n            #include \"UnityCG.cginc\" // helpers\n            fixed4 _Color; /* c */\n            ENDCG\n        }\n    }\n    Fallback \"Diffuse\"\n}\n";
+    assert_eq!(
+        squeeze(Lang::ShaderLab, src),
+        "Shader \"Custom/Tint\" {\nProperties { _Color (\"Color\", Color) = (1,1,1,1) }\nSubShader {\nPass {\nCGPROGRAM\n#pragma vertex vert\n#include \"UnityCG.cginc\"\nfixed4 _Color;\nENDCG\n}\n}\nFallback \"Diffuse\"\n}\n"
+    );
+}
+
+#[test]
 fn shader_files_are_known_by_extension_and_name() {
     let glsl = [
         "glsl", "vert", "frag", "geom", "tesc", "tese", "comp", "mesh", "task",
@@ -137,6 +146,7 @@ fn shader_files_are_known_by_extension_and_name() {
     assert_eq!(Lang::from_extension("slang"), Some(Lang::Slang));
     assert_eq!(Lang::from_extension("slangh"), Some(Lang::Slang));
     assert_eq!(Lang::from_extension("wgsl"), Some(Lang::Wgsl));
+    assert_eq!(Lang::from_extension("shader"), Some(Lang::ShaderLab));
     assert_eq!(Lang::from_file_name("Makefile.frag"), Some(Lang::Make));
     for (name, lang) in [
         ("glsl", Lang::Glsl),
