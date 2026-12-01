@@ -517,6 +517,24 @@ pub const RUBY_STRINGS: Table = Table {
     ..BASE
 };
 
+/// Visual Basic strings, for the Visual Basic scanner: `""` stands for a
+/// quote. VB.NET strings may span lines and `$"..."` holds `{...}` code;
+/// the last form is the single-line string of VBA and `VBScript`.
+pub const VB_STRINGS: Table = Table {
+    strings: &[
+        with_interp(
+            multiline(b"$\"", b"\"", Escape::Doubled),
+            &[hole(b"{", b'{', b'}')],
+        ),
+        multiline(b"\"", b"\"", Escape::Doubled),
+        Str {
+            escape: Escape::Doubled,
+            ..raw(b"\"", b"\"")
+        },
+    ],
+    ..BASE
+};
+
 /// CSS documentation comments, and source map links that tools read.
 fn css_kind(text: &[u8]) -> Kind {
     if text.starts_with(b"/*# source") {

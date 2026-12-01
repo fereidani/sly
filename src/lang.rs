@@ -152,6 +152,12 @@ pub enum Lang {
     GodotResource,
     /// Pascal, including Delphi and Free Pascal.
     Pascal,
+    /// Visual Basic .NET.
+    VisualBasic,
+    /// Visual Basic for Applications and Visual Basic 6 modules.
+    Vba,
+    /// `VBScript`.
+    VbScript,
 }
 
 /// Per-language facts, in [`Lang::ALL`] order.
@@ -213,7 +219,7 @@ impl Info {
     }
 }
 
-const INFO: [Info; 72] = [
+const INFO: [Info; 75] = [
     info(Lang::Rust, "rust", Join::Brackets),
     info(Lang::C, "c", Join::Brackets).word(b"$"),
     info(Lang::Cpp, "cpp", Join::Brackets).word(b"$"),
@@ -324,6 +330,11 @@ const INFO: [Info; 72] = [
     info(Lang::GdScript, "gdscript", Join::AllBrackets),
     info(Lang::GodotResource, "gdresource", Join::Never),
     info(Lang::Pascal, "pascal", Join::Brackets).word(b"$%&@"),
+    info(Lang::VisualBasic, "vb", Join::Never)
+        .fence("vbnet")
+        .word(b"$%&!#@^:"),
+    info(Lang::Vba, "vba", Join::Never).word(b"$%&!#@^:"),
+    info(Lang::VbScript, "vbscript", Join::Never).word(b"$%&!#@^:"),
 ];
 
 /// Default extension table. Lookups try the exact spelling first and then
@@ -555,6 +566,10 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     ("dpr", Lang::Pascal),
     ("dpk", Lang::Pascal),
     ("lpr", Lang::Pascal),
+    ("vb", Lang::VisualBasic),
+    ("bas", Lang::Vba),
+    ("vba", Lang::Vba),
+    ("vbs", Lang::VbScript),
 ];
 
 /// Files known by their whole name, which wins over the extension.
@@ -709,6 +724,11 @@ const ALIASES: &[(&str, Lang)] = &[
     ("objectpascal", Lang::Pascal),
     ("freepascal", Lang::Pascal),
     ("pas", Lang::Pascal),
+    ("vbnet", Lang::VisualBasic),
+    ("vb.net", Lang::VisualBasic),
+    ("visualbasic", Lang::VisualBasic),
+    ("vb6", Lang::Vba),
+    ("vbs", Lang::VbScript),
     ("bat", Lang::Batch),
     ("cmd", Lang::Batch),
     ("batchfile", Lang::Batch),

@@ -4,6 +4,7 @@
 //! making sense.
 
 pub(crate) mod asm;
+pub(crate) mod basic;
 pub(crate) mod batch;
 pub(crate) mod c;
 pub(crate) mod cmake;
@@ -133,6 +134,9 @@ pub fn run(
         Lang::Wgsl => table::run(src, &specs::WGSL, emit),
         Lang::GodotResource => table::run(src, &specs::GODOT_RESOURCE, emit),
         Lang::Pascal => table::run(src, &specs::PASCAL, emit),
+        Lang::VisualBasic => basic::run(src, basic::Dialect::Net, emit),
+        Lang::Vba => basic::run(src, basic::Dialect::Vba, emit),
+        Lang::VbScript => basic::run(src, basic::Dialect::Script, emit),
     }
 }
 
@@ -168,6 +172,9 @@ pub enum Anomaly {
     /// The content is in another language that shares the extension,
     /// such as a GLSL shader named like F# source.
     OtherLanguage,
+    /// A `<` may open a VB.NET XML literal, whose text the scanner does
+    /// not follow.
+    XmlLiteral,
 }
 
 impl fmt::Display for Anomaly {
@@ -187,6 +194,7 @@ impl fmt::Display for Anomaly {
             Self::Encoding => "declared encoding not readable byte by byte",
             Self::Malformed => "markup not well-formed",
             Self::OtherLanguage => "content is in another language",
+            Self::XmlLiteral => "possible XML literal",
         })
     }
 }
