@@ -9,12 +9,12 @@
 
 mod brackets;
 
-use memchr::memchr_iter;
+use memchr::{memchr_iter, memrchr};
 
 pub use self::brackets::Branch;
 use self::brackets::{Brackets, Conditionals};
 use crate::{
-    bytes::{is_blank, trailing, trim_end, trim_start},
+    bytes::{is_blank, leading, trailing, trim_end, trim_start},
     lang::Lang,
 };
 
@@ -108,6 +108,13 @@ pub struct Style {
     /// A `.` continues any numeral, as Lua reads `0xF..` as one malformed
     /// number.
     pub dotted_numbers: bool,
+    /// Tight mode keeps a float apart from a sign after it, and a sign
+    /// that starts an operand apart from a numeral, for readers such as
+    /// tree-sitter-odin that take `1.0-a` for something else.
+    pub signed_numbers_apart: bool,
+    /// Words that keep the space after them in tight mode when they start
+    /// a line.
+    pub line_words: &'static [&'static [u8]],
 }
 
 impl Style {
@@ -125,6 +132,8 @@ impl Style {
             preprocessor: lang.preprocessor(),
             spaced_operators: lang.spaced_operators(),
             dotted_numbers: lang.dotted_numbers(),
+            signed_numbers_apart: lang.signed_numbers_apart(),
+            line_words: lang.line_words(),
             ..self
         }
     }
@@ -689,6 +698,13 @@ impl<'o> Emitter<'o> {
         if tight && self.style.spaced_operators && self.beside_operator(next) {
             return true;
         }
+        if tight
+            && ((self.style.signed_numbers_apart
+                && self.sign_beside_numeral(next))
+                || self.on_line_word())
+        {
+            return true;
+        }
         // Rust reserves `ident#` and `#"` as prefixes of future literals,
         // in C `e+` or `p-` continues a preprocessing number, and in Lua
         // `[[` or `[=` opens a long string.
@@ -761,6 +777,57 @@ impl<'o> Emitter<'o> {
         b.is_ascii_alphanumeric()
             || matches!(b, b'_' | b'-' | b'\\' | 0x80..=0xFF)
             || self.style.word_bytes.contains(&b)
+    }
+
+    /// True if a float ends the output and `next` is a sign, or a sign that
+    /// starts an operand ends it and `next` starts a numeral.
+    fn sign_beside_numeral(&self, next: u8) -> bool {
+        if matches!(next, b'+' | b'-') {
+            return self.ends_with_float();
+        }
+        let head = self.out.len().saturating_sub(1);
+        let before =
+            trim_end(self.out.get(..head).unwrap_or_default(), |b| b == b' ');
+        let operand_starts = before.last().is_none_or(|&b| {
+            b == b'\n'
+                || (self.classify(b) != Class::Word
+                    && !matches!(b, b')' | b']' | b'}'))
+        });
+        matches!(self.last, b'+' | b'-')
+            && (next.is_ascii_digit() || next == b'.')
+            && operand_starts
+    }
+
+    /// True if the output's current line holds one of the style's line
+    /// words and nothing else, but for its line number.
+    fn on_line_word(&self) -> bool {
+        if self.style.line_words.is_empty() {
+            return false;
+        }
+        let start = memrchr(b'\n', self.out).map_or(0, |i| i + 1);
+        let mut line = self.out.get(start..).unwrap_or_default();
+        if self.style.line_numbers {
+            let digits = leading(line, |b| b.is_ascii_digit());
+            line = line.get(digits + 1..).unwrap_or_default();
+        }
+        self.style.line_words.contains(&line)
+    }
+
+    /// True if the output ends with a decimal float, one with a `.` or an
+    /// exponent such as `1.0`, `.5` or `1e9`, rather than an integer or a
+    /// numeral with a base prefix such as `0x1E`.
+    fn ends_with_float(&self) -> bool {
+        let len = self.out.len();
+        let run = trailing(self.out, |b| {
+            b.is_ascii_alphanumeric() || b == b'_' || b == b'.'
+        });
+        let tail = self.out.get(len - run..).unwrap_or_default();
+        let decimal = match tail {
+            [b'0', base, ..] if b"xXbBoOdDzZhH".contains(base) => false,
+            [b'.', d, ..] | [d, ..] => d.is_ascii_digit(),
+            [] => false,
+        };
+        decimal && tail.iter().any(|b| matches!(b, b'.' | b'e' | b'E'))
     }
 
     /// True if the output ends with a numeral, such as `0xF` or `0x1.F`.

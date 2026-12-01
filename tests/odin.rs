@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{DOCS, attempt, squeeze, squeeze_with};
+use common::{DOCS, TIGHT, attempt, squeeze, squeeze_with};
 use sly::{Anomaly, Lang, Options, Outcome};
 
 #[test]
@@ -32,6 +32,17 @@ fn a_brace_or_else_below_dropped_lines_stays_apart() {
     assert_eq!(
         squeeze(Lang::Odin, src),
         "package p\nf :: proc() {\nx := a.b\n\n{\ny()\n}\nif c {\n}\nelse {\n}\n}\n"
+    );
+}
+
+#[test]
+fn tight_keeps_the_spaces_tree_sitter_odin_needs() {
+    // Odin reads each of these the same with or without the space, but
+    // tree-sitter-odin, which editors use, does not.
+    let src = "package p\nI :: - 1 << 7\nf :: proc(a: T) -> T\n\twhere !IS(T) {\n\tif a {\n\t}\n\telse {\n\t}\n\tc := (1.0 - a) * 1e9 + .5 - 2 - x\n}\n";
+    assert_eq!(
+        squeeze_with(Lang::Odin, src, TIGHT),
+        "package p\nI:: - 1<<7\nf::proc(a:T)->T\nwhere !IS(T){\nif a{\n}\nelse {\n}\nc:=(1.0 -a)*1e9 + .5 -2-x\n}\n"
     );
 }
 

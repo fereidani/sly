@@ -868,6 +868,27 @@ impl Lang {
         matches!(self, Self::Lua | Self::Luau)
     }
 
+    /// True if tight mode keeps a float apart from a sign after it, and a
+    /// sign that starts an operand apart from a numeral after it. Odin
+    /// reads `1.0-a` as a subtraction, but tree-sitter-odin, which editors
+    /// and GitHub use to read Odin, takes it for a member access, `1e9-x`
+    /// for an error and `- 1` without its space for a negative literal.
+    #[must_use]
+    pub(crate) const fn signed_numbers_apart(self) -> bool {
+        matches!(self, Self::Odin)
+    }
+
+    /// Words that keep the space after them in tight mode when they start
+    /// a line: tree-sitter-odin reads Odin's `else{` and `where!x` there
+    /// as identifiers.
+    #[must_use]
+    pub(crate) const fn line_words(self) -> &'static [&'static [u8]] {
+        match self {
+            Self::Odin => &[b"else", b"where"],
+            _ => &[],
+        }
+    }
+
     /// Looks up a language by canonical name or alias, ignoring case.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
