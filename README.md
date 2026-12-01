@@ -74,6 +74,24 @@ a finding back to the source:
 
 ## Installation
 
+sly installs with Cargo, Rust's package manager, which builds it from source.
+If you do not have Rust, install it with [rustup](https://rustup.rs):
+
+- **Linux, macOS and WSL:** run the command below. Cargo needs a C linker to
+  build sly: on macOS run `xcode-select --install`, and on Linux install GCC
+  or Clang, such as the `build-essential` package on Debian and Ubuntu.
+
+  ```sh
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+  ```
+
+- **Windows:** download and run [rustup-init.exe](https://win.rustup.rs), and
+  install the Visual Studio C++ Build Tools when it asks for them.
+
+Open a new terminal so that `cargo` is on your `PATH`, and check it with
+`cargo --version`. sly needs a recent stable Rust; if you installed Rust
+earlier, run `rustup update`. Then install sly:
+
 ```sh
 cargo install sly
 ```
