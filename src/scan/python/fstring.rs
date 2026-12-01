@@ -184,7 +184,8 @@ impl Machine<'_, '_> {
         if !matches!(self.cur.peek(), Some(b'"' | b'\'')) {
             return Ok(());
         }
-        prefix(word).map_or(Ok(()), |fmt| self.string(fmt, is_raw(word)))
+        prefix(word, super::Dialect::Python)
+            .map_or(Ok(()), |fmt| self.string(fmt, is_raw(word)))
     }
 
     /// A string nested in a field; the cursor is on its opening quote.
@@ -194,7 +195,7 @@ impl Machine<'_, '_> {
         };
         if fmt {
             self.push(Frame::Text { quote, triple, raw })
-        } else if skip_plain(self.cur, quote, triple) {
+        } else if skip_plain(self.cur, quote, triple, triple) {
             Ok(())
         } else {
             Err(Anomaly::UnterminatedLiteral)

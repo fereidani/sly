@@ -146,6 +146,8 @@ pub enum Lang {
     ShaderLab,
     /// The Godot shading language.
     GodotShader,
+    /// `GDScript`, the scripting language of Godot.
+    GdScript,
 }
 
 /// Per-language facts, in [`Lang::ALL`] order.
@@ -207,7 +209,7 @@ impl Info {
     }
 }
 
-const INFO: [Info; 69] = [
+const INFO: [Info; 70] = [
     info(Lang::Rust, "rust", Join::Brackets),
     info(Lang::C, "c", Join::Brackets).word(b"$"),
     info(Lang::Cpp, "cpp", Join::Brackets).word(b"$"),
@@ -315,6 +317,7 @@ const INFO: [Info; 69] = [
     info(Lang::Wgsl, "wgsl", Join::Brackets),
     info(Lang::ShaderLab, "shaderlab", Join::Brackets).word(b"$"),
     info(Lang::GodotShader, "gdshader", Join::Brackets).word(b"$"),
+    info(Lang::GdScript, "gdscript", Join::AllBrackets),
 ];
 
 /// Default extension table. Lookups try the exact spelling first and then
@@ -534,6 +537,7 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     ("shader", Lang::ShaderLab),
     ("gdshader", Lang::GodotShader),
     ("gdshaderinc", Lang::GodotShader),
+    ("gd", Lang::GdScript),
 ];
 
 /// Files known by their whole name, which wins over the extension.
@@ -680,6 +684,7 @@ const ALIASES: &[(&str, Lang)] = &[
     ("bazel", Lang::Python),
     ("unity-shader", Lang::ShaderLab),
     ("godot-shader", Lang::GodotShader),
+    ("gd", Lang::GdScript),
     ("bat", Lang::Batch),
     ("cmd", Lang::Batch),
     ("batchfile", Lang::Batch),

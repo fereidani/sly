@@ -63,8 +63,9 @@ pub fn run(
         Lang::Go => go::run(src, emit),
         Lang::Python => {
             coding::guard(lang, src)?;
-            python::run(src, emit)
+            python::run(src, python::Dialect::Python, emit)
         }
+        Lang::GdScript => python::run(src, python::Dialect::GdScript, emit),
         Lang::Php => php::run(src, emit),
         Lang::Js => js::run(src, js::Dialect::Js, emit),
         Lang::JsModule => js::run(src, js::Dialect::Module, emit),

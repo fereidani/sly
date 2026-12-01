@@ -1,13 +1,14 @@
-//! Python.
+//! Python and `GDScript`.
 //!
 //! Indentation is syntax, so it is rebuilt at one space per block level
 //! instead of being removed. Brackets and backslashes continue a
 //! logical line, and f-strings may nest quotes of their own kind.
+//! `GDScript` lambdas may hold an indented body even inside brackets.
 
 mod fstring;
 
 use crate::{
-    bytes::leading,
+    bytes::{is_blank, leading},
     cursor::{ByteSet, Cursor, Run, byte_set, is_word_byte, is_word_start},
     emit::{Emitter, Gap, Kind},
     lang::Lang,
@@ -17,24 +18,67 @@ use crate::{
 /// `CPython`'s limit on nested indentation levels.
 const MAX_INDENT: usize = 100;
 
-/// Compresses Python source into `emit`.
+/// The rules that differ between Python and `GDScript`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialect {
+    Python,
+    /// `GDScript`: `##` documentation, `r` as the only string prefix, and
+    /// lambdas whose bodies are indented blocks even inside brackets.
+    GdScript,
+}
+
+/// A `GDScript` lambda inside brackets. Up to the bracket that holds it,
+/// lines keep their breaks and their indentation relative to the logical
+/// line, since the lambda's body is an indented block.
+#[derive(Clone, Copy, Debug)]
+struct Lambda {
+    /// Bracket depth at the lambda; the stretch ends when it closes.
+    brackets: usize,
+    /// Indentation of the logical line holding it, in bytes.
+    width: usize,
+    /// Block depth of that line.
+    depth: usize,
+}
+
+/// Compresses Python or `GDScript` source into `emit`.
 ///
 /// # Errors
 ///
 /// Returns an [`Anomaly`] when the input cannot be compressed safely; the
 /// caller then copies the file unchanged.
-pub fn run(src: &[u8], emit: &mut Emitter<'_>) -> Result<(), Anomaly> {
+pub fn run(
+    src: &[u8],
+    dialect: Dialect,
+    emit: &mut Emitter<'_>,
+) -> Result<(), Anomaly> {
+    let coding = match dialect {
+        Dialect::Python => coding::declaring_comment(Lang::Python, src),
+        Dialect::GdScript => {
+            // Godot ends a comment only at a line feed.
+            if memchr::memchr_iter(b'\r', src)
+                .any(|i| src.get(i + 1) != Some(&b'\n'))
+            {
+                return Err(Anomaly::AmbiguousComment);
+            }
+            None
+        }
+    };
     let mut py = Python {
         cur: Cursor::new(src),
         emit,
         run: Run::default(),
+        dialect,
         brackets: 0,
         line_begin: true,
         cols: [0; MAX_INDENT],
         alts: [0; MAX_INDENT],
         depth: 0,
         statement: usize::MAX,
-        coding: coding::declaring_comment(Lang::Python, src),
+        coding,
+        statement_width: 0,
+        width: 0,
+        lambda: None,
+        spliced: false,
     };
     py.shebang();
     py.scan()
@@ -44,8 +88,9 @@ struct Python<'a, 'e, 'o> {
     cur: Cursor<'a>,
     emit: &'e mut Emitter<'o>,
     run: Run,
+    dialect: Dialect,
     /// Open brackets. Inside them a line break does not end the logical
-    /// line and indentation means nothing.
+    /// line and indentation means nothing, except in a `GDScript` lambda.
     brackets: usize,
     /// At the start of a physical line that may begin a logical line.
     line_begin: bool,
@@ -59,6 +104,15 @@ struct Python<'a, 'e, 'o> {
     statement: usize,
     /// Offset and kind of the comment that declares the encoding.
     coding: Option<(usize, Kind)>,
+    /// Indentation of the current logical line, in bytes.
+    statement_width: usize,
+    /// Indentation of the current physical line, in bytes.
+    width: usize,
+    /// The `GDScript` lambda inside brackets, if one is open.
+    lambda: Option<Lambda>,
+    /// A `GDScript` backslash continued the line and no code came since,
+    /// so blank and comment lines are passed over.
+    spliced: bool,
 }
 
 impl Python<'_, '_, '_> {
@@ -88,6 +142,16 @@ impl Python<'_, '_, '_> {
     }
 
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
+        if self.spliced && !matches!(b, b' ' | b'\t' | 0x0C | b'#') {
+            if matches!(b, b'\n' | b'\r') {
+                // Godot skips blank and comment lines after a backslash
+                // and goes on with the logical line.
+                self.cur.eat_line_break(true);
+                self.emit.skip_line();
+                return Ok(());
+            }
+            self.spliced = false;
+        }
         match b {
             b' ' | b'\t' | 0x0C => {
                 self.run.flush(&self.cur, self.emit);
@@ -97,6 +161,9 @@ impl Python<'_, '_, '_> {
             b'\n' | b'\r' => {
                 self.run.line_break(&mut self.cur, self.emit);
                 self.line_begin = self.brackets == 0;
+                if !self.line_begin && self.dialect == Dialect::GdScript {
+                    self.continued_line();
+                }
             }
             b'#' => self.comment()?,
             b'\\' => self.backslash(),
@@ -107,6 +174,9 @@ impl Python<'_, '_, '_> {
                 } else {
                     self.brackets.saturating_sub(1)
                 };
+                if self.lambda.is_some_and(|l| self.brackets < l.brackets) {
+                    self.lambda = None;
+                }
                 self.run.eat(&mut self.cur, 1);
             }
             b if is_word_start(b) => self.word()?,
@@ -122,6 +192,7 @@ impl Python<'_, '_, '_> {
     /// passes the block depth to the emitter. Blank and comment-only lines
     /// do not count.
     fn indentation(&mut self) -> Result<(), Anomaly> {
+        let start = self.cur.pos();
         let (mut col, mut alt) = (0u32, 0u32);
         for _ in 0..=self.cur.remaining() {
             match self.cur.peek() {
@@ -141,11 +212,34 @@ impl Python<'_, '_, '_> {
         if matches!(self.cur.peek(), None | Some(b'#' | b'\n' | b'\r')) {
             return Ok(());
         }
+        self.width = self.cur.pos() - start;
+        self.statement_width = self.width;
         self.track(col, alt)?;
         self.statement = self.cur.pos();
         self.emit
             .indent(u16::try_from(self.depth).unwrap_or(u16::MAX));
         Ok(())
+    }
+
+    /// A `GDScript` line that continues a logical line inside brackets.
+    /// Inside a lambda it keeps its line break and its indentation beyond
+    /// that of the logical line, so the lambda's blocks stay intact and a
+    /// line indented less than its body still ends it.
+    fn continued_line(&mut self) {
+        let rest = self.cur.rest();
+        self.width = leading(rest, is_blank);
+        let code =
+            !matches!(rest.get(self.width), None | Some(b'#' | b'\n' | b'\r'));
+        if code && let Some(lambda) = self.lambda {
+            self.lambda_line(lambda);
+        }
+    }
+
+    /// Keeps the current line of `lambda` on a line of its own.
+    fn lambda_line(&mut self, lambda: Lambda) {
+        let depth = lambda.depth + self.width.saturating_sub(lambda.width);
+        self.emit.keep_break();
+        self.emit.indent(u16::try_from(depth).unwrap_or(u16::MAX));
     }
 
     /// Pushes or pops the indentation stack, rejecting the inputs `CPython`
@@ -196,6 +290,15 @@ impl Python<'_, '_, '_> {
         let body = text.get(1..).unwrap_or_default().trim_ascii_start();
         let kind = match self.coding {
             Some((at, kind)) if at == start => kind,
+            _ if self.dialect == Dialect::GdScript => {
+                // A comment kept inside a continuation would join the next
+                // line to it.
+                if text.starts_with(b"##") && !self.spliced {
+                    Kind::Doc
+                } else {
+                    Kind::Plain
+                }
+            }
             _ if body.starts_with(b"type:") => Kind::Directive,
             _ => Kind::Plain,
         };
@@ -224,6 +327,7 @@ impl Python<'_, '_, '_> {
             self.cur.bump(1);
             self.cur.eat_line_break(true);
             self.emit.splice();
+            self.spliced = self.dialect == Dialect::GdScript;
         } else if breaks {
             self.cur.copy(1 + blanks, self.emit);
         } else {
@@ -235,10 +339,26 @@ impl Python<'_, '_, '_> {
     fn word(&mut self) -> Result<(), Anomaly> {
         let start = self.cur.pos();
         self.cur.eat_while(is_word_byte);
+        let word = self.cur.since(start);
         if matches!(self.cur.peek(), Some(b'"' | b'\''))
-            && let Some(fmt) = prefix(self.cur.since(start))
+            && let Some(fmt) = prefix(word, self.dialect)
         {
             return self.string(start, fmt);
+        }
+        if self.dialect == Dialect::GdScript
+            && self.brackets > 0
+            && self.lambda.is_none()
+            && word == b"func"
+        {
+            let lambda = Lambda {
+                brackets: self.brackets,
+                width: self.statement_width,
+                depth: self.depth,
+            };
+            self.lambda = Some(lambda);
+            // Placed in case the lambda starts its physical line; other
+            // code on the line would have written it already.
+            self.lambda_line(lambda);
         }
         self.run.mark(start);
         Ok(())
@@ -252,9 +372,10 @@ impl Python<'_, '_, '_> {
         let Some((quote, triple)) = open_quote(&mut self.cur) else {
             return Ok(());
         };
+        let spans = triple || self.dialect == Dialect::GdScript;
         if fmt {
             fstring::skip(&mut self.cur, quote, triple, raw)?;
-        } else if !skip_plain(&mut self.cur, quote, triple) && triple {
+        } else if !skip_plain(&mut self.cur, quote, triple, spans) && spans {
             return Err(Anomaly::UnterminatedLiteral);
         } else if start == self.statement && self.drops_docstring() {
             self.emit
@@ -283,14 +404,16 @@ impl Python<'_, '_, '_> {
                 probe.set(start);
                 break;
             }
-            if prefix(probe.since(start)) != Some(false) && probe.pos() != start
+            if prefix(probe.since(start), self.dialect) != Some(false)
+                && probe.pos() != start
             {
                 return false;
             }
             let Some((quote, triple)) = open_quote(&mut probe) else {
                 return false;
             };
-            if !skip_plain(&mut probe, quote, triple) {
+            let spans = triple || self.dialect == Dialect::GdScript;
+            if !skip_plain(&mut probe, quote, triple, spans) {
                 return false;
             }
         }
@@ -338,10 +461,16 @@ impl Python<'_, '_, '_> {
 
 /// Skips a string without replacement fields whose opening quotes are
 /// consumed. A backslash protects the next byte even in raw strings.
-/// A single-quoted string stops before the line break if unterminated.
-fn skip_plain(cur: &mut Cursor<'_>, quote: u8, triple: bool) -> bool {
+/// Unless the string `spans` lines, as triple-quoted ones and all of
+/// `GDScript`'s do, it stops before the line break if unterminated.
+fn skip_plain(
+    cur: &mut Cursor<'_>,
+    quote: u8,
+    triple: bool,
+    spans: bool,
+) -> bool {
     if !triple {
-        return cur.skip_quoted(quote, true, false);
+        return cur.skip_quoted(quote, true, spans);
     }
     for _ in 0..=cur.remaining() {
         if !cur.skip_quoted(quote, true, true) {
@@ -371,7 +500,10 @@ fn is_raw(prefix: &[u8]) -> bool {
 
 /// For a valid string prefix, returns whether it makes an f-string or a
 /// t-string.
-fn prefix(word: &[u8]) -> Option<bool> {
+fn prefix(word: &[u8], dialect: Dialect) -> Option<bool> {
+    if dialect == Dialect::GdScript {
+        return (word == b"r").then_some(false);
+    }
     let mut lower = [0u8; 2];
     if word.len() > lower.len() {
         return None;
