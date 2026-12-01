@@ -767,3 +767,41 @@ fn pascal_unit(src: &[u8]) -> Result<(), Anomaly> {
         Err(Anomaly::OtherLanguage)
     }
 }
+
+/// Words after which JavaScript and `ActionScript` read an operand, so a
+/// `/` there opens a regex.
+const OPERAND_WORDS: &[&[u8]] = &[
+    b"return",
+    b"typeof",
+    b"instanceof",
+    b"in",
+    b"of",
+    b"new",
+    b"delete",
+    b"void",
+    b"throw",
+    b"case",
+    b"do",
+    b"else",
+    b"yield",
+    b"await",
+    b"is",
+    b"as",
+];
+
+/// `AngelScript`, and `ActionScript`, which shares its `.as` extension.
+/// `AngelScript` adds `"""` heredocs; `ActionScript` adds regexes and E4X
+/// XML literals, which `AngelScript` code never holds where an operand
+/// starts.
+pub const ANGELSCRIPT: Table = Table {
+    strings: &[
+        multiline(b"\"\"\"", b"\"\"\"", Escape::None),
+        quoted(b"\""),
+        quoted(b"'"),
+    ],
+    regex: true,
+    xml: true,
+    operator_words: OPERAND_WORDS,
+    directives: true,
+    ..C_STYLE
+};

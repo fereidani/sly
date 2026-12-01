@@ -137,6 +137,9 @@ pub fn run(
         Lang::VisualBasic => basic::run(src, basic::Dialect::Net, emit),
         Lang::Vba => basic::run(src, basic::Dialect::Vba, emit),
         Lang::VbScript => basic::run(src, basic::Dialect::Script, emit),
+        Lang::AngelScript | Lang::ActionScript => {
+            table::run(src, &specs::ANGELSCRIPT, emit)
+        }
     }
 }
 

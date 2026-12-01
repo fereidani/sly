@@ -158,6 +158,11 @@ pub enum Lang {
     Vba,
     /// `VBScript`.
     VbScript,
+    /// `AngelScript`.
+    AngelScript,
+    /// `ActionScript` 3, which shares the `.as` extension with
+    /// `AngelScript`.
+    ActionScript,
 }
 
 /// Per-language facts, in [`Lang::ALL`] order.
@@ -219,7 +224,7 @@ impl Info {
     }
 }
 
-const INFO: [Info; 75] = [
+const INFO: [Info; 77] = [
     info(Lang::Rust, "rust", Join::Brackets),
     info(Lang::C, "c", Join::Brackets).word(b"$"),
     info(Lang::Cpp, "cpp", Join::Brackets).word(b"$"),
@@ -335,6 +340,8 @@ const INFO: [Info; 75] = [
         .word(b"$%&!#@^:"),
     info(Lang::Vba, "vba", Join::Never).word(b"$%&!#@^:"),
     info(Lang::VbScript, "vbscript", Join::Never).word(b"$%&!#@^:"),
+    info(Lang::AngelScript, "angelscript", Join::Brackets),
+    info(Lang::ActionScript, "actionscript", Join::Brackets).word(b"$"),
 ];
 
 /// Default extension table. Lookups try the exact spelling first and then
@@ -570,6 +577,7 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     ("bas", Lang::Vba),
     ("vba", Lang::Vba),
     ("vbs", Lang::VbScript),
+    ("as", Lang::AngelScript),
 ];
 
 /// Files known by their whole name, which wins over the extension.
@@ -729,6 +737,8 @@ const ALIASES: &[(&str, Lang)] = &[
     ("visualbasic", Lang::VisualBasic),
     ("vb6", Lang::Vba),
     ("vbs", Lang::VbScript),
+    ("as", Lang::AngelScript),
+    ("as3", Lang::ActionScript),
     ("bat", Lang::Batch),
     ("cmd", Lang::Batch),
     ("batchfile", Lang::Batch),
