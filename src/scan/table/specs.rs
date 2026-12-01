@@ -2,7 +2,7 @@
 
 use super::{BASE, Block, Escape, Interp, Layout, Line, Nesting, Str, Table};
 use crate::{
-    bytes::leading,
+    bytes::{leading, strip_word},
     cursor::{BOM, is_word_byte, is_word_start},
     emit::{Gap, Kind},
     scan::{Anomaly, is_doc_comment},
@@ -851,5 +851,33 @@ pub const HAXE: Table = Table {
     ],
     tilde_regex: true,
     xml: true,
+    ..C_STYLE
+};
+
+/// `GameMaker` Language: `@"..."` verbatim strings, `$"..."` templates
+/// with `{...}` code, and `#macro` and `#region` lines.
+pub const GML: Table = Table {
+    strings: &[
+        multiline(b"@\"", b"\"", Escape::None),
+        multiline(b"@'", b"'", Escape::None),
+        with_interp(
+            Str {
+                close: b"\"",
+                ..quoted(b"$\"")
+            },
+            &[hole(b"{", b'{', b'}')],
+        ),
+        quoted(b"\""),
+        quoted(b"'"),
+    ],
+    directives: true,
+    kind: |text| {
+        let body = text.get(2..).unwrap_or_default().trim_ascii_start();
+        if text.starts_with(b"//") && strip_word(body, b"Feather").is_some() {
+            Kind::Directive
+        } else {
+            doc_if(text.starts_with(b"///") && !text.starts_with(b"////"))
+        }
+    },
     ..C_STYLE
 };

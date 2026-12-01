@@ -142,6 +142,7 @@ pub fn run(
         }
         Lang::Odin => table::run(src, &specs::ODIN, emit),
         Lang::Haxe => table::run(src, &specs::HAXE, emit),
+        Lang::Gml => table::run(src, &specs::GML, emit),
     }
 }
 

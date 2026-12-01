@@ -167,6 +167,8 @@ pub enum Lang {
     Odin,
     /// Haxe.
     Haxe,
+    /// `GameMaker` Language.
+    Gml,
 }
 
 /// Per-language facts, in [`Lang::ALL`] order.
@@ -228,7 +230,7 @@ impl Info {
     }
 }
 
-const INFO: [Info; 79] = [
+const INFO: [Info; 80] = [
     info(Lang::Rust, "rust", Join::Brackets),
     info(Lang::C, "c", Join::Brackets).word(b"$"),
     info(Lang::Cpp, "cpp", Join::Brackets).word(b"$"),
@@ -348,6 +350,9 @@ const INFO: [Info; 79] = [
     info(Lang::ActionScript, "actionscript", Join::Brackets).word(b"$"),
     info(Lang::Odin, "odin", Join::Continued),
     info(Lang::Haxe, "haxe", Join::Brackets).word(b"$"),
+    info(Lang::Gml, "gml", Join::Brackets)
+        .not_tight()
+        .word(b"$@#"),
 ];
 
 /// Default extension table. Lookups try the exact spelling first and then
@@ -586,6 +591,7 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     ("as", Lang::AngelScript),
     ("odin", Lang::Odin),
     ("hx", Lang::Haxe),
+    ("gml", Lang::Gml),
 ];
 
 /// Files known by their whole name, which wins over the extension.
@@ -748,6 +754,7 @@ const ALIASES: &[(&str, Lang)] = &[
     ("as", Lang::AngelScript),
     ("as3", Lang::ActionScript),
     ("hx", Lang::Haxe),
+    ("gamemaker", Lang::Gml),
     ("bat", Lang::Batch),
     ("cmd", Lang::Batch),
     ("batchfile", Lang::Batch),
