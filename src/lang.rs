@@ -45,6 +45,8 @@ pub enum Lang {
     Solidity,
     /// Lua.
     Lua,
+    /// Luau, the typed Lua of Roblox.
+    Luau,
     /// Zig.
     Zig,
     /// SQL, in the common subset of its dialects.
@@ -199,7 +201,7 @@ impl Info {
     }
 }
 
-const INFO: [Info; 65] = [
+const INFO: [Info; 66] = [
     info(Lang::Rust, "rust", Join::Brackets),
     info(Lang::C, "c", Join::Brackets).word(b"$"),
     info(Lang::Cpp, "cpp", Join::Brackets).word(b"$"),
@@ -231,6 +233,7 @@ const INFO: [Info; 65] = [
         .not_tight()
         .word(b"$"),
     info(Lang::Lua, "lua", Join::Brackets),
+    info(Lang::Luau, "luau", Join::Brackets),
     info(Lang::Zig, "zig", Join::Brackets),
     info(Lang::Sql, "sql", Join::Brackets).word(b"$"),
     info(Lang::Hcl, "hcl", Join::Brackets).word(b"-"),
@@ -367,6 +370,7 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     ("sol", Lang::Solidity),
     ("lua", Lang::Lua),
     ("rockspec", Lang::Lua),
+    ("luau", Lang::Luau),
     ("zig", Lang::Zig),
     ("sql", Lang::Sql),
     ("tf", Lang::Hcl),
@@ -764,7 +768,7 @@ impl Lang {
     /// digit, so tight mode keeps a space between them.
     #[must_use]
     pub(crate) const fn dotted_numbers(self) -> bool {
-        matches!(self, Self::Lua)
+        matches!(self, Self::Lua | Self::Luau)
     }
 
     /// Looks up a language by canonical name or alias, ignoring case.

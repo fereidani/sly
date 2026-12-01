@@ -284,18 +284,32 @@ pub const SOLIDITY: Table = Table {
     ..C_STYLE
 };
 
-/// Lua. A `\z` escape skips the line break after it, so a short string
-/// may continue on the next line.
+/// Lua and Luau. A `\z` escape skips the line break after it, so a short
+/// string may continue on the next line. Luau adds backquoted strings
+/// with `{...}` code, which Lua never reads outside a comment or string.
 pub const LUA: Table = Table {
     line: &[DASHES],
     strings: &[
         multiline(b"\"", b"\"", Escape::Backslash),
         multiline(b"'", b"'", Escape::Backslash),
+        with_interp(
+            multiline(b"`", b"`", Escape::Backslash),
+            &[hole(b"{", b'{', b'}')],
+        ),
     ],
     long_bracket: true,
-    kind: |text| doc_if(text.starts_with(b"---")),
+    kind: lua_kind,
     ..BASE
 };
+
+/// `---` documentation, and Luau's `--!strict` and similar modes.
+fn lua_kind(text: &[u8]) -> Kind {
+    if text.starts_with(b"--!") {
+        Kind::Directive
+    } else {
+        doc_if(text.starts_with(b"---"))
+    }
+}
 
 pub const ZIG: Table = Table {
     line: &[SLASHES],

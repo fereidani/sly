@@ -83,7 +83,7 @@ pub fn run(
         Lang::Scala => table::run(src, &specs::SCALA, emit),
         Lang::Dart => table::run(src, &specs::DART, emit),
         Lang::Solidity => table::run(src, &specs::SOLIDITY, emit),
-        Lang::Lua => table::run(src, &specs::LUA, emit),
+        Lang::Lua | Lang::Luau => table::run(src, &specs::LUA, emit),
         Lang::Zig => table::run(src, &specs::ZIG, emit),
         Lang::Sql => table::run(src, &specs::SQL, emit),
         Lang::Hcl => table::run(src, &specs::HCL, emit),
