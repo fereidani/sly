@@ -125,7 +125,7 @@ pub fn run(
         Lang::Scheme => lisp::run(src, lisp::Dialect::Scheme, emit),
         Lang::Elisp => lisp::run(src, lisp::Dialect::Emacs, emit),
         Lang::Clojure => lisp::run(src, lisp::Dialect::Clojure, emit),
-        Lang::Glsl => c::run(src, c::Dialect::Glsl, emit),
+        Lang::Glsl | Lang::GodotShader => c::run(src, c::Dialect::Glsl, emit),
         Lang::Hlsl | Lang::Metal | Lang::Slang | Lang::ShaderLab => {
             c::run(src, c::Dialect::Cpp, emit)
         }

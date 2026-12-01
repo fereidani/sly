@@ -144,6 +144,8 @@ pub enum Lang {
     Wgsl,
     /// Unity `ShaderLab`, with its embedded HLSL and Cg programs.
     ShaderLab,
+    /// The Godot shading language.
+    GodotShader,
 }
 
 /// Per-language facts, in [`Lang::ALL`] order.
@@ -205,7 +207,7 @@ impl Info {
     }
 }
 
-const INFO: [Info; 68] = [
+const INFO: [Info; 69] = [
     info(Lang::Rust, "rust", Join::Brackets),
     info(Lang::C, "c", Join::Brackets).word(b"$"),
     info(Lang::Cpp, "cpp", Join::Brackets).word(b"$"),
@@ -312,6 +314,7 @@ const INFO: [Info; 68] = [
     info(Lang::Slang, "slang", Join::Brackets).word(b"$"),
     info(Lang::Wgsl, "wgsl", Join::Brackets),
     info(Lang::ShaderLab, "shaderlab", Join::Brackets).word(b"$"),
+    info(Lang::GodotShader, "gdshader", Join::Brackets).word(b"$"),
 ];
 
 /// Default extension table. Lookups try the exact spelling first and then
@@ -529,6 +532,8 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     ("slangh", Lang::Slang),
     ("wgsl", Lang::Wgsl),
     ("shader", Lang::ShaderLab),
+    ("gdshader", Lang::GodotShader),
+    ("gdshaderinc", Lang::GodotShader),
 ];
 
 /// Files known by their whole name, which wins over the extension.
@@ -674,6 +679,7 @@ const ALIASES: &[(&str, Lang)] = &[
     ("starlark", Lang::Python),
     ("bazel", Lang::Python),
     ("unity-shader", Lang::ShaderLab),
+    ("godot-shader", Lang::GodotShader),
     ("bat", Lang::Batch),
     ("cmd", Lang::Batch),
     ("batchfile", Lang::Batch),
@@ -769,6 +775,7 @@ impl Lang {
                 | Self::Metal
                 | Self::Slang
                 | Self::ShaderLab
+                | Self::GodotShader
         )
     }
 
