@@ -141,6 +141,7 @@ pub fn run(
             table::run(src, &specs::ANGELSCRIPT, emit)
         }
         Lang::Odin => table::run(src, &specs::ODIN, emit),
+        Lang::Haxe => table::run(src, &specs::HAXE, emit),
     }
 }
 

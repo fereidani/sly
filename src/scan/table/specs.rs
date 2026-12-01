@@ -841,3 +841,15 @@ fn lone_cr(src: &[u8]) -> Result<(), Anomaly> {
     }
     Ok(())
 }
+
+/// Haxe. Both quotes may span lines, single quotes hold `${...}` code,
+/// `~/.../` is a regex, and Haxe 4 markup is copied as written.
+pub const HAXE: Table = Table {
+    strings: &[
+        multiline(b"\"", b"\"", Escape::Backslash),
+        with_interp(multiline(b"'", b"'", Escape::Backslash), DOLLAR_BRACE),
+    ],
+    tilde_regex: true,
+    xml: true,
+    ..C_STYLE
+};

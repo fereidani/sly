@@ -143,6 +143,7 @@ impl Scanner<'_, '_, '_, '_> {
             Some(b'r' | b'R') if t.r_raw && !after_word => r_raw(rest),
             Some(b'~') if t.sigils => sigil(rest, t)?,
             Some(b'~') if t.erlang_sigils => erlang_sigil(rest),
+            Some(b'~') if t.tilde_regex => tilde_regex(rest),
             Some(b'<') if t.heredoc => heredoc(rest),
             Some(b'[') if t.quasi_quote => quasi_quote(rest),
             Some(b'$') if t.dollar_quote && !after_word => dollar_quote(rest),
@@ -505,6 +506,27 @@ fn heredoc(rest: &[u8]) -> Found {
         Closing::Line,
     )
     .map_or(Found::Open, |n| Found::Len(body + n))
+}
+
+/// Haxe `~/.../` and its flags. A backslash protects the next byte, and
+/// the pattern must close on its line.
+fn tilde_regex(rest: &[u8]) -> Found {
+    if !rest.starts_with(b"~/") {
+        return Found::No;
+    }
+    let mut i = 2;
+    for _ in 0..rest.len() {
+        match rest.get(i) {
+            None | Some(b'\n' | b'\r') => return Found::Open,
+            Some(b'\\') => i += 2,
+            Some(b'/') => {
+                let flags = run_len(rest, i + 1, |b| b.is_ascii_alphabetic());
+                return Found::Len(i + 1 + flags);
+            }
+            Some(_) => i += 1,
+        }
+    }
+    Found::Open
 }
 
 /// Swift bare regex `/.../`: no space after the opening slash, closed on

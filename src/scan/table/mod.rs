@@ -157,6 +157,8 @@ pub struct Table {
     pub erlang_sigils: bool,
     /// Swift `/.../` regexes where an operand may start.
     pub regex: bool,
+    /// Haxe `~/.../` regexes.
+    pub tilde_regex: bool,
     /// HCL `<<EOT` heredocs.
     pub heredoc: bool,
     /// Haskell quasi-quotes, `[name|...|]`.
@@ -234,6 +236,7 @@ pub const BASE: Table = Table {
     sigils: false,
     erlang_sigils: false,
     regex: false,
+    tilde_regex: false,
     heredoc: false,
     quasi_quote: false,
     name_quotes: false,
@@ -314,6 +317,7 @@ fn special_bytes(t: &Table) -> [bool; 256] {
         (t.raw_hash, b'#'),
         (t.sigils, b'~'),
         (t.erlang_sigils, b'~'),
+        (t.tilde_regex, b'~'),
         (t.regex, b'/'),
         (t.heredoc, b'<'),
         (t.quasi_quote, b'['),

@@ -165,6 +165,8 @@ pub enum Lang {
     ActionScript,
     /// Odin.
     Odin,
+    /// Haxe.
+    Haxe,
 }
 
 /// Per-language facts, in [`Lang::ALL`] order.
@@ -226,7 +228,7 @@ impl Info {
     }
 }
 
-const INFO: [Info; 78] = [
+const INFO: [Info; 79] = [
     info(Lang::Rust, "rust", Join::Brackets),
     info(Lang::C, "c", Join::Brackets).word(b"$"),
     info(Lang::Cpp, "cpp", Join::Brackets).word(b"$"),
@@ -345,6 +347,7 @@ const INFO: [Info; 78] = [
     info(Lang::AngelScript, "angelscript", Join::Brackets),
     info(Lang::ActionScript, "actionscript", Join::Brackets).word(b"$"),
     info(Lang::Odin, "odin", Join::Continued),
+    info(Lang::Haxe, "haxe", Join::Brackets).word(b"$"),
 ];
 
 /// Default extension table. Lookups try the exact spelling first and then
@@ -582,6 +585,7 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     ("vbs", Lang::VbScript),
     ("as", Lang::AngelScript),
     ("odin", Lang::Odin),
+    ("hx", Lang::Haxe),
 ];
 
 /// Files known by their whole name, which wins over the extension.
@@ -743,6 +747,7 @@ const ALIASES: &[(&str, Lang)] = &[
     ("vbs", Lang::VbScript),
     ("as", Lang::AngelScript),
     ("as3", Lang::ActionScript),
+    ("hx", Lang::Haxe),
     ("bat", Lang::Batch),
     ("cmd", Lang::Batch),
     ("batchfile", Lang::Batch),
