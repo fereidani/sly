@@ -199,6 +199,7 @@ fn opens(s: &Str, rest: &[u8], prev: Option<u8>) -> bool {
     let word_open = s.open.first().is_some_and(|&b| is_word_byte(b));
     !((after_word && (word_open || !s.after_word))
         || prev.is_some_and(|p| s.not_after.contains(&p)))
+        && (s.guard)(rest)
 }
 
 /// Haskell: true if `rest` starts with a `'` before an identifier that

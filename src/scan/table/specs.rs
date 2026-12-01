@@ -2,6 +2,8 @@
 
 use super::{BASE, Block, Escape, Interp, Layout, Line, Nesting, Str, Table};
 use crate::{
+    bytes::leading,
+    cursor::{BOM, is_word_byte, is_word_start},
     emit::{Gap, Kind},
     scan::{Anomaly, is_doc_comment},
 };
@@ -42,6 +44,7 @@ const fn quoted(q: &'static [u8]) -> Str {
         counted: false,
         line_closer: false,
         gaps: false,
+        guard: |_| true,
     }
 }
 
@@ -602,3 +605,147 @@ pub const GODOT_RESOURCE: Table = Table {
     strings: &[multiline(b"\"", b"\"", Escape::Backslash)],
     ..BASE
 };
+
+/// Pascal, Delphi and Free Pascal. `{...}` and `(*...*)` nest only in
+/// some compiler modes, so one holding its own opener is refused, and
+/// `{$...}` compiler directives stay. Strings double their quote; Delphi
+/// 12 adds multiline strings between odd runs of quotes, and Free Pascal
+/// backquoted ones.
+pub const PASCAL: Table = Table {
+    line: &[SLASHES],
+    block: &[
+        Block {
+            open: b"{",
+            close: b"}",
+            nesting: Nesting::Ambiguous,
+        },
+        Block {
+            open: b"(*",
+            close: b"*)",
+            nesting: Nesting::Ambiguous,
+        },
+    ],
+    strings: &[
+        Str {
+            guard: delphi_multiline,
+            ..counted(heredoc(multiline(b"'''", b"'''", Escape::None)))
+        },
+        multiline(b"`", b"`", Escape::Doubled),
+        Str {
+            escape: Escape::Doubled,
+            ..raw(b"'", b"'")
+        },
+    ],
+    keep: |text| text.starts_with(b"{$") || text.starts_with(b"(*$"),
+    kind: |text| doc_if(text.starts_with(b"///") && !text.starts_with(b"////")),
+    check: pascal_unit,
+    ..BASE
+};
+
+/// True if `rest` starts with an odd run of three or more quotes that
+/// ends its line, which classic Pascal reads as an unterminated string.
+fn delphi_multiline(rest: &[u8]) -> bool {
+    let quotes = leading(rest, |b| b == b'\'');
+    let after = rest.get(quotes..).unwrap_or_default();
+    let blanks = leading(after, |b| b == b' ' || b == b'\t');
+    quotes >= 3
+        && quotes % 2 == 1
+        && matches!(after.get(blanks), None | Some(b'\n' | b'\r'))
+}
+
+/// Words that may start a Pascal source file, after its comments.
+const PASCAL_STARTS: &[&[u8]] = &[
+    b"unit",
+    b"program",
+    b"library",
+    b"package",
+    b"uses",
+    b"var",
+    b"const",
+    b"type",
+    b"begin",
+    b"procedure",
+    b"function",
+    b"constructor",
+    b"destructor",
+    b"operator",
+    b"class",
+    b"label",
+    b"resourcestring",
+    b"threadvar",
+    b"interface",
+    b"implementation",
+    b"initialization",
+    b"finalization",
+    b"generic",
+    b"property",
+];
+
+/// Refuses a file whose first token, after a `#!` line and comments, no
+/// Pascal file starts with, such as a Puppet manifest named `.pp`, whose
+/// braces Pascal would read as comments. Puppet's `class name {`,
+/// `package {` and `::` names are told apart from Pascal's.
+fn pascal_unit(src: &[u8]) -> Result<(), Anomaly> {
+    let mut rest = src.strip_prefix(BOM).unwrap_or(src);
+    if rest.starts_with(b"#!") {
+        let end = memchr::memchr(b'\n', rest).unwrap_or(rest.len());
+        rest = rest.get(end..).unwrap_or_default();
+    }
+    for _ in 0..src.len() {
+        rest = rest.trim_ascii_start();
+        let close: &[u8] = if rest.starts_with(b"//") {
+            b"\n"
+        } else if rest.starts_with(b"{") {
+            b"}"
+        } else if rest.starts_with(b"(*") {
+            b"*)"
+        } else {
+            break;
+        };
+        let Some(end) = memchr::memmem::find(rest, close) else {
+            return Err(Anomaly::UnterminatedComment);
+        };
+        let open = if close == b"}" { &b"{"[..] } else { b"(*" };
+        let body = rest.get(1..end).unwrap_or_default();
+        if close != b"\n" && memchr::memmem::find(body, open).is_some() {
+            return Err(Anomaly::AmbiguousComment);
+        }
+        rest = rest.get(end + close.len()..).unwrap_or_default();
+    }
+    if rest.is_empty() {
+        return Ok(());
+    }
+    let word = rest.get(..leading(rest, is_word_byte)).unwrap_or_default();
+    let after = rest
+        .get(word.len()..)
+        .unwrap_or_default()
+        .trim_ascii_start();
+    let line = after
+        .get(..memchr::memchr(b'\n', after).unwrap_or(after.len()))
+        .unwrap_or_default();
+    let is = |w: &[u8]| word.eq_ignore_ascii_case(w);
+    let next = after
+        .get(..leading(after, is_word_byte))
+        .unwrap_or_default();
+    let package_body =
+        is(b"package") && !next.first().is_some_and(|&b| is_word_start(b));
+    let class_body = is(b"class")
+        && ![
+            &b"procedure"[..],
+            b"function",
+            b"operator",
+            b"var",
+            b"property",
+        ]
+        .iter()
+        .any(|w| next.eq_ignore_ascii_case(w));
+    let pascal = PASCAL_STARTS.iter().any(|w| is(w))
+        && memchr::memmem::find(line, b"::").is_none()
+        && !package_body
+        && !class_body;
+    if pascal {
+        Ok(())
+    } else {
+        Err(Anomaly::OtherLanguage)
+    }
+}

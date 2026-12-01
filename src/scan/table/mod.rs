@@ -101,6 +101,9 @@ pub struct Str {
     /// A backslash before whitespace opens a gap that runs, across
     /// lines too, to the next backslash (Haskell).
     pub gaps: bool,
+    /// Must accept the text from the opening on, as Delphi opens a
+    /// multiline string only with an odd run of quotes that ends its line.
+    pub guard: fn(&[u8]) -> bool,
 }
 
 impl Str {

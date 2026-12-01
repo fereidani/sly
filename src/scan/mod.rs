@@ -132,6 +132,7 @@ pub fn run(
         }
         Lang::Wgsl => table::run(src, &specs::WGSL, emit),
         Lang::GodotResource => table::run(src, &specs::GODOT_RESOURCE, emit),
+        Lang::Pascal => table::run(src, &specs::PASCAL, emit),
     }
 }
 

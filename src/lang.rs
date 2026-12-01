@@ -150,6 +150,8 @@ pub enum Lang {
     GdScript,
     /// Godot's text scenes, resources and project settings.
     GodotResource,
+    /// Pascal, including Delphi and Free Pascal.
+    Pascal,
 }
 
 /// Per-language facts, in [`Lang::ALL`] order.
@@ -211,7 +213,7 @@ impl Info {
     }
 }
 
-const INFO: [Info; 71] = [
+const INFO: [Info; 72] = [
     info(Lang::Rust, "rust", Join::Brackets),
     info(Lang::C, "c", Join::Brackets).word(b"$"),
     info(Lang::Cpp, "cpp", Join::Brackets).word(b"$"),
@@ -321,6 +323,7 @@ const INFO: [Info; 71] = [
     info(Lang::GodotShader, "gdshader", Join::Brackets).word(b"$"),
     info(Lang::GdScript, "gdscript", Join::AllBrackets),
     info(Lang::GodotResource, "gdresource", Join::Never),
+    info(Lang::Pascal, "pascal", Join::Brackets).word(b"$%&@"),
 ];
 
 /// Default extension table. Lookups try the exact spelling first and then
@@ -547,6 +550,11 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     ("gdextension", Lang::GodotResource),
     ("gdns", Lang::GodotResource),
     ("gdnlib", Lang::GodotResource),
+    ("pas", Lang::Pascal),
+    ("pp", Lang::Pascal),
+    ("dpr", Lang::Pascal),
+    ("dpk", Lang::Pascal),
+    ("lpr", Lang::Pascal),
 ];
 
 /// Files known by their whole name, which wins over the extension.
@@ -697,6 +705,10 @@ const ALIASES: &[(&str, Lang)] = &[
     ("godot-resource", Lang::GodotResource),
     ("tscn", Lang::GodotResource),
     ("tres", Lang::GodotResource),
+    ("delphi", Lang::Pascal),
+    ("objectpascal", Lang::Pascal),
+    ("freepascal", Lang::Pascal),
+    ("pas", Lang::Pascal),
     ("bat", Lang::Batch),
     ("cmd", Lang::Batch),
     ("batchfile", Lang::Batch),
