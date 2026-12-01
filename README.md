@@ -26,7 +26,7 @@ a model gives better results when it reads fewer tokens of the same code.
 Fewer tokens also fit more of a project into one context window and cost less
 per run.
 
-sly handles more than 50 languages with a small lexer for each. It needs no
+sly handles more than 70 languages with a small lexer for each. It needs no
 runtime, no npm and no configuration, and it packs the 1,512 PHP files of
 WordPress in 74 ms.
 
@@ -166,17 +166,22 @@ grammars, among others.
 
 ### Languages
 
-| Family         | Languages                                                                        |
-| -------------- | -------------------------------------------------------------------------------- |
-| Systems        | Rust, C, C++, Objective-C, Go, Zig, Fortran, assembly (GNU, Go, NASM, MASM)      |
-| Applications   | Java, Kotlin, Scala, C#, F#, Swift, Dart, Solidity                               |
-| Web            | JavaScript, TypeScript, JSX, TSX, HTML, CSS, SCSS, Less, Vue, Svelte, PHP        |
-| Scripting      | Python, Ruby, Perl, Lua, shell and Bash, PowerShell, R, Julia                    |
-| Functional     | Haskell, OCaml, Elixir, Erlang, Common Lisp, Scheme, Racket, Emacs Lisp, Clojure |
-| Data and build | JSON, TOML, YAML, XML, HCL and Terraform, Nix, SQL, Make, CMake, Dockerfile      |
-| Shaders        | GLSL, HLSL and Cg, WGSL, Slang, Metal                                            |
+| Family         | Languages                                                                                            |
+| -------------- | ---------------------------------------------------------------------------------------------------- |
+| Systems        | Rust, C, C++, Objective-C, Go, Zig, Odin, Fortran, Pascal and Delphi, assembly (GNU, Go, NASM, MASM) |
+| Applications   | Java, Kotlin, Scala, C#, F#, Visual Basic .NET, Swift, Dart, Haxe, Solidity                          |
+| Web            | JavaScript, TypeScript, JSX, TSX, HTML, CSS, SCSS, Less, Vue, Svelte, PHP, ActionScript              |
+| Scripting      | Python, Ruby, Perl, Lua, Luau, shell and Bash, PowerShell, batch files, VBA, VBScript, R, Julia      |
+| Functional     | Haskell, OCaml, Elixir, Erlang, Common Lisp, Scheme, Racket, Emacs Lisp, Clojure                     |
+| Game engines   | GDScript and Godot scenes and resources, AngelScript, GameMaker Language                             |
+| Data and build | JSON, TOML, YAML, XML, HCL and Terraform, Nix, SQL, Make, CMake, Dockerfile, Starlark                |
+| Shaders        | GLSL, HLSL and Cg, WGSL, Slang, Metal, Unity ShaderLab, Godot shaders                                |
 
-`--map` assigns any other extension to one of these languages.
+Files are also known by the names and extensions that engines and build tools
+use, such as Unity's `.uss` and `.asmdef`, Unreal's `.uproject`, and Bazel's
+`BUILD` and `.bzl`. `.as` files are read as AngelScript; `--map as=actionscript`
+reads them as ActionScript. `--map` assigns any other extension to one of these
+languages, such as `--map cls=vba` for VBA class modules.
 
 ## sly and repomix
 
@@ -193,7 +198,7 @@ language, compiled into one native binary.
 | -------------------------- | -------------------------------------- | ------------------------------------------- |
 | Runs on                    | One native binary, 2.3 MB              | Node.js 22 or later                         |
 | Dependencies               | 4 crates, 31 in total                  | 85 npm packages, 104 MB                     |
-| Removes comments with      | A lexer per language, 50+ languages    | `strip-comments` and helpers, 39 extensions |
+| Removes comments with      | A lexer per language, 70+ languages    | `strip-comments` and helpers, 39 extensions |
 | Indentation                | Removed where the grammar allows       | Kept                                        |
 | Keeps every token          | Yes; copies a file unchanged if unsure | No, see [Correctness](#correctness)         |
 | WordPress, 1,512 PHP files | 74 ms, 15 MiB of memory                | 2.22 s, 602 MiB of memory                   |
