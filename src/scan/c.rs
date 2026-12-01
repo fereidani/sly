@@ -15,7 +15,7 @@ use crate::{
         is_word_start,
     },
     emit::{Branch, Emitter, Gap, Kind},
-    scan::Anomaly,
+    scan::{Anomaly, is_doc_comment},
 };
 
 /// The language rules that differ between C and C++.
@@ -506,12 +506,7 @@ impl C<'_, '_, '_> {
     /// the delimiter is malformed, leaving the cursor in place.
     fn raw_string(&mut self, start: usize) -> Result<bool, Anomaly> {
         let rest = self.cur.rest();
-        let delim_len = rest
-            .iter()
-            .skip(1)
-            .take(17)
-            .position(|&b| b == b'(')
-            .filter(|&n| n <= 16);
+        let delim_len = rest.iter().skip(1).take(17).position(|&b| b == b'(');
         let Some(n) = delim_len else {
             return Ok(false);
         };
@@ -547,13 +542,7 @@ impl C<'_, '_, '_> {
 fn classify(text: &[u8]) -> Kind {
     if is_directive(text) {
         Kind::Directive
-    } else if (text.starts_with(b"///") && !text.starts_with(b"////"))
-        || text.starts_with(b"//!")
-        || (text.starts_with(b"/**")
-            && !text.starts_with(b"/***")
-            && text != b"/**/")
-        || text.starts_with(b"/*!")
-    {
+    } else if is_doc_comment(text) {
         Kind::Doc
     } else {
         Kind::Plain
@@ -582,10 +571,8 @@ fn is_directive(text: &[u8]) -> bool {
     ]
     .iter()
     .any(|p| {
-        body.len() >= p.len()
-            && body
-                .get(..p.len())
-                .is_some_and(|h| h.eq_ignore_ascii_case(p))
+        body.get(..p.len())
+            .is_some_and(|h| h.eq_ignore_ascii_case(p))
     });
     fallthrough || memmem::find(text, b"NOLINT").is_some()
 }

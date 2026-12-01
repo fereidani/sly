@@ -92,9 +92,13 @@ impl Default for Summary {
 /// cannot be written.
 pub fn run(config: &Config) -> Result<Summary> {
     let mut summary = Summary::default();
-    let (mut sink, skip) = Sink::open(config.output.as_deref())?;
+    // The inputs are known before the output is truncated, so that an
+    // existing output file is never read as an input.
     let selection = Selection {
-        skip,
+        skip: config
+            .output
+            .as_deref()
+            .and_then(|p| fs::canonicalize(p).ok()),
         ..config.selection.clone()
     };
     let mut entries = Vec::new();
@@ -102,6 +106,7 @@ pub fn run(config: &Config) -> Result<Summary> {
     if entries.is_empty() {
         bail!("no matching files");
     }
+    let mut sink = Sink::open(config.output.as_deref())?;
     let workers = thread::available_parallelism()
         .map_or(1, NonZeroUsize::get)
         .min(entries.len());
@@ -158,11 +163,8 @@ impl Summary {
                 if let Some((anomaly, line)) = verbatim {
                     self.verbatim.push((entry.display.clone(), anomaly, line));
                 }
-                if let Some(count) = Lang::ALL
-                    .iter()
-                    .position(|&l| l == entry.lang)
-                    .and_then(|i| self.files.get_mut(i))
-                {
+                // `Lang::ALL` lists the languages in declaration order.
+                if let Some(count) = self.files.get_mut(entry.lang as usize) {
                     *count += 1;
                 }
                 self.bytes_in += bytes_in;
@@ -461,16 +463,14 @@ enum Sink {
 }
 
 impl Sink {
-    /// Opens the output and returns its canonical path, so the walk can
-    /// skip it.
-    fn open(path: Option<&Path>) -> Result<(Self, Option<PathBuf>)> {
+    /// Creates the output file at `path`, or uses standard output.
+    fn open(path: Option<&Path>) -> Result<Self> {
         let Some(path) = path else {
-            return Ok((Self::Stdout(BufWriter::new(io::stdout())), None));
+            return Ok(Self::Stdout(BufWriter::new(io::stdout())));
         };
         let file = File::create(path)
             .with_context(|| format!("cannot create {}", path.display()))?;
-        let canonical = fs::canonicalize(path).ok();
-        Ok((Self::File(BufWriter::new(file)), canonical))
+        Ok(Self::File(BufWriter::new(file)))
     }
 }
 

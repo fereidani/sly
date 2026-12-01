@@ -132,11 +132,7 @@ impl Php<'_, '_, '_> {
                 self.cur.eat_while(is_blank);
                 self.emit.space();
             }
-            b'\n' | b'\r' => {
-                self.run.flush(&self.cur, self.emit);
-                self.cur.eat_line_break(true);
-                self.emit.newline();
-            }
+            b'\n' | b'\r' => self.run.line_break(&mut self.cur, self.emit),
             b'?' if next == Some(b'>') => self.close_tag(),
             b'#' if next != Some(b'[') => self.line_comment(),
             b'/' if next == Some(b'/') => self.line_comment(),

@@ -14,7 +14,7 @@ use crate::{
         ByteSet, Cursor, Run, byte_set, is_word_byte, is_word_start, utf8_width,
     },
     emit::{Emitter, Gap, Kind},
-    scan::Anomaly,
+    scan::{Anomaly, is_doc_comment},
 };
 
 /// Compresses Rust source into `emit`.
@@ -211,7 +211,7 @@ impl Rust<'_, '_, '_> {
         // A doc comment is a token, so a kept one stays byte for byte.
         // Only a CR before the line break goes, which rustc drops too.
         let text = text.strip_suffix(b"\r").unwrap_or(text);
-        self.comment(start, text, is_line_doc(text), Gap::Space);
+        self.comment(start, text, is_doc_comment(text), Gap::Space);
     }
 
     fn block_comment(&mut self) -> Result<(), Anomaly> {
@@ -227,7 +227,7 @@ impl Rust<'_, '_, '_> {
         } else {
             Gap::Space
         };
-        self.comment(start, text, is_block_doc(text), gap);
+        self.comment(start, text, is_doc_comment(text), gap);
         Ok(())
     }
 
@@ -354,18 +354,6 @@ impl Rust<'_, '_, '_> {
     }
 }
 
-/// True for an outer `///` or inner `//!` doc comment.
-fn is_line_doc(text: &[u8]) -> bool {
-    (text.starts_with(b"///") && !text.starts_with(b"////"))
-        || text.starts_with(b"//!")
-}
-
-/// True for an outer `/** */` or inner `/*! */` doc comment.
-fn is_block_doc(text: &[u8]) -> bool {
-    (text.starts_with(b"/**") && !text.starts_with(b"/***") && text != b"/**/")
-        || text.starts_with(b"/*!")
-}
-
 /// Index of the first byte at or after `i` in `s` that is not whitespace
 /// or a comment. Doc comments are tokens and stop the skip, as does a
 /// comment that is not closed.
@@ -379,12 +367,12 @@ fn skip_trivia(s: &[u8], i: usize) -> usize {
             cur.bump(width);
         } else if cur.at(b"//") {
             cur.set(cur.line_end(false));
-            if is_line_doc(cur.since(start)) {
+            if is_doc_comment(cur.since(start)) {
                 return start;
             }
         } else if cur.at(b"/*") {
             cur.bump(2);
-            if !cur.skip_nested_comment() || is_block_doc(cur.since(start)) {
+            if !cur.skip_nested_comment() || is_doc_comment(cur.since(start)) {
                 return start;
             }
         } else {

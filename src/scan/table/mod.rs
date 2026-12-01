@@ -272,7 +272,9 @@ pub fn run(
         statement_start: true,
         copy: CopyState::Off,
     };
-    scanner.shebang();
+    if !scanner.cur.at(b"#![") {
+        scanner.cur.shebang(scanner.emit, Kind::Directive);
+    }
     scanner.scan()
 }
 
@@ -373,14 +375,6 @@ impl Scanner<'_, '_, '_, '_> {
             debug_assert!(self.cur.pos() > before, "scanner must advance");
         }
         Err(Anomaly::Stalled)
-    }
-
-    fn shebang(&mut self) {
-        if self.cur.at(b"#!") && !self.cur.at(b"#![") {
-            self.cur.set(self.cur.line_end(true));
-            self.emit
-                .comment(self.cur.since(0), Kind::Directive, Gap::Space);
-        }
     }
 
     /// Keeps a line's indentation where the layout needs it. Blank lines
@@ -701,11 +695,6 @@ fn symbol(c: char) -> Option<bool> {
     } else {
         None
     }
-}
-
-/// Number of bytes of `bytes` from `from` on that satisfy `keep`.
-fn run_len(bytes: &[u8], from: usize, keep: impl Fn(u8) -> bool) -> usize {
-    bytes.get(from..).map_or(0, |rest| leading(rest, keep))
 }
 
 /// The bytes of `bytes` before the first line break.

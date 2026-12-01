@@ -1,9 +1,9 @@
 //! CSS family forms: escapes, unquoted `url(...)` and the custom
 //! property values that Sass and Less copy as written.
 
-use super::{Found, Scanner, literal, run_len};
+use super::{Found, Scanner, literal};
 use crate::{
-    bytes::leading,
+    bytes::{leading, run_len},
     cursor::{is_word_byte, utf8_width},
 };
 
@@ -89,12 +89,7 @@ fn custom_property_name(name: &[u8]) -> Option<usize> {
 /// character that ends them, or any one other character. A backslash
 /// before a line break escapes nothing.
 fn escape(rest: &[u8]) -> usize {
-    let hex = rest
-        .iter()
-        .skip(1)
-        .take(6)
-        .take_while(|b| b.is_ascii_hexdigit())
-        .count();
+    let hex = run_len(rest, 1, |b| b.is_ascii_hexdigit()).min(6);
     let tail = rest.get(1 + hex..).unwrap_or_default();
     let len = if hex > 0 {
         let space = match tail {

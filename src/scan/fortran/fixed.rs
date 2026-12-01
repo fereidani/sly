@@ -9,6 +9,7 @@
 use super::line::{Line, Statement, comment_kind, hides_syntax, hollerith};
 use crate::{
     bytes::{is_blank, leading, trailing, trim_end},
+    cursor::BOM,
     emit::{Emitter, Gap},
     scan::Anomaly,
 };
@@ -37,7 +38,7 @@ struct Scan {
 /// Compresses fixed-form Fortran into `emit`.
 pub fn run(src: &[u8], emit: &mut Emitter<'_>) -> Result<(), Anomaly> {
     // Compilers disagree on whether a byte order mark takes columns.
-    if src.starts_with(b"\xEF\xBB\xBF") {
+    if src.starts_with(BOM) {
         return Err(Anomaly::Encoding);
     }
     let mut fixed = Fixed {

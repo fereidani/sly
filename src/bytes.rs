@@ -7,6 +7,11 @@ pub fn leading(text: &[u8], keep: impl Fn(u8) -> bool) -> usize {
     text.iter().take_while(|&&b| keep(b)).count()
 }
 
+/// Number of bytes of `text` from `from` on that satisfy `keep`.
+pub fn run_len(text: &[u8], from: usize, keep: impl Fn(u8) -> bool) -> usize {
+    text.get(from..).map_or(0, |rest| leading(rest, keep))
+}
+
 /// Number of bytes at the end of `text` that satisfy `keep`.
 pub fn trailing(text: &[u8], keep: impl Fn(u8) -> bool) -> usize {
     text.iter().rev().take_while(|&&b| keep(b)).count()

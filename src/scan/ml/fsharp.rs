@@ -13,11 +13,11 @@
 
 use memchr::memmem;
 
-use super::{Ml, ident_len, is_ident_byte};
+use super::{Ml, comment_kind, ident_len, is_ident_byte};
 use crate::{
-    bytes::{is_blank, trim_start},
+    bytes::{is_blank, leading, trailing, trim_start},
     cursor::Cursor,
-    emit::{Gap, Kind},
+    emit::Kind,
     scan::Anomaly,
 };
 
@@ -55,11 +55,7 @@ impl Ml<'_, '_, '_> {
         if foreign(src) {
             return Err(Anomaly::OtherLanguage);
         }
-        if self.cur.at(b"#!") {
-            let start = self.cur.pos();
-            self.cur.set(self.cur.line_end(true));
-            let text = self.cur.since(start);
-            self.emit.comment(text, Kind::Directive, Gap::Space);
+        if self.cur.shebang(self.emit, Kind::Directive) {
             self.wrote = self.emit.keeps(Kind::Directive);
         }
         self.indentation();
@@ -134,7 +130,7 @@ impl Ml<'_, '_, '_> {
             return b"";
         }
         let head = self.cur.slice(0, start);
-        let n = head.iter().rev().take_while(|&&b| is_op_byte(b)).count();
+        let n = trailing(head, is_op_byte);
         self.cur.slice(start - n, start)
     }
 
@@ -202,16 +198,6 @@ impl Ml<'_, '_, '_> {
     }
 }
 
-/// `(**` opens documentation for fsdocs, except in `(**)` and `(***`.
-fn comment_kind(text: &[u8]) -> Kind {
-    if text.starts_with(b"(**") && !text.starts_with(b"(***") && text != b"(**)"
-    {
-        Kind::Doc
-    } else {
-        Kind::Plain
-    }
-}
-
 /// True if code, rather than the line's end or only comments, follows
 /// the cursor on its line.
 fn code_follows(mut cur: Cursor<'_>) -> bool {
@@ -266,13 +252,13 @@ fn is_line_directive(line: &[u8]) -> bool {
         None => body,
     };
     let body = trim_start(body, is_blank);
-    let digits = body.iter().take_while(|b| b.is_ascii_digit()).count();
+    let digits = leading(body, |b| b.is_ascii_digit());
     let mut tail = trim_start(body.get(digits..).unwrap_or_default(), is_blank);
     if let Some(file) = tail
         .strip_prefix(b"@\"")
         .or_else(|| tail.strip_prefix(b"\""))
     {
-        let name = file.iter().take_while(|&&b| b != b'"').count();
+        let name = leading(file, |b| b != b'"');
         if name == 0 || file.get(name) != Some(&b'"') {
             return false;
         }
@@ -342,7 +328,7 @@ enum Style {
 /// Parses a string opening at the start of `rest`: its style, the number
 /// of `$` that make it interpolated, and the opening's length.
 fn string_open(rest: &[u8]) -> Option<(Style, usize, usize)> {
-    let dollars = rest.iter().take_while(|&&b| b == b'$').count();
+    let dollars = leading(rest, |b| b == b'$');
     let after = rest.get(dollars..)?;
     if after.starts_with(b"\"\"\"") {
         return Some((Style::Triple, dollars, dollars + 3));
@@ -413,7 +399,7 @@ fn brace(
     let Some(&b) = rest.first() else {
         return Err(Anomaly::UnterminatedLiteral);
     };
-    let run = rest.iter().take_while(|&&c| c == b).count();
+    let run = leading(rest, |c| c == b);
     if dollars == 1 || style != Style::Triple {
         if run >= 2 {
             // `{{` and `}}` stand for one brace.

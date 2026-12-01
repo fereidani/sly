@@ -444,10 +444,11 @@ impl<'a> Asm<'a, '_, '_> {
                         return Err(Anomaly::AmbiguousLiteral);
                     }
                 }
-                let len = match rest.get(1) {
-                    None | Some(b'\n' | b'\r') => 1,
-                    Some(b'\\') => 3,
-                    Some(_) => 2,
+                let len = match (rest.get(1), rest.get(2)) {
+                    (None | Some(b'\n' | b'\r'), _) => 1,
+                    (Some(b'\\'), None | Some(b'\n' | b'\r')) => 2,
+                    (Some(b'\\'), _) => 3,
+                    (Some(_), _) => 2,
                 };
                 let len = len + usize::from(rest.get(len) == Some(&b'\''));
                 self.run.eat(&mut self.cur, len.min(rest.len()));

@@ -8,8 +8,9 @@
 
 use memchr::{memchr, memmem};
 
-use super::{Ml, ident_len, is_ident_byte, is_ident_start};
+use super::{Ml, comment_kind, ident_len, is_ident_byte, is_ident_start};
 use crate::{
+    bytes::{is_blank, leading, run_len},
     cursor::Cursor,
     emit::{Gap, Kind},
     scan::Anomaly,
@@ -100,17 +101,6 @@ impl Ml<'_, '_, '_> {
     }
 }
 
-/// `(**` opens documentation, except in `(**)` and `(***`, which
-/// ocamldoc and odoc leave alone.
-fn comment_kind(text: &[u8]) -> Kind {
-    if text.starts_with(b"(**") && !text.starts_with(b"(***") && text != b"(**)"
-    {
-        Kind::Doc
-    } else {
-        Kind::Plain
-    }
-}
-
 /// Skips a comment body after its `(*`, with the comments, strings,
 /// quoted strings and character literals inside it.
 fn skip_comment(cur: &mut Cursor<'_>) -> Result<(), Anomaly> {
@@ -192,7 +182,7 @@ fn char_len(rest: &[u8], comment: bool) -> Option<usize> {
         [c, b'\'', ..] if !matches!(c, b'\\' | b'\'' | b'\n' | b'\r') => 3,
         _ => {
             // A line break, which may follow CRs.
-            let crs = body.iter().take_while(|&&b| b == b'\r').count();
+            let crs = leading(body, |b| b == b'\r');
             let tail = body.get(crs..)?;
             if !tail.starts_with(b"\n'") {
                 return None;
@@ -226,15 +216,13 @@ fn quoted_open(
             return Ok(None);
         }
         i += ext;
-        blanks = leading_blanks(rest.get(i..).unwrap_or_default());
+        blanks = run_len(rest, i, |b| matches!(b, b' ' | b'\t' | 0x0C));
         i += blanks;
     }
     let delim_start = i;
-    let tail = rest.get(i..).unwrap_or_default();
-    i += tail
-        .iter()
-        .take_while(|&&b| b.is_ascii_alphabetic() || b == b'_' || b >= 0x80)
-        .count();
+    i += run_len(rest, i, |b| {
+        b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
+    });
     let delim = rest.get(delim_start..i).unwrap_or_default();
     if rest.get(i) != Some(&b'|')
         || (delim_start > 1 && blanks == 0 && !delim.is_empty())
@@ -273,13 +261,6 @@ fn extension_len(bytes: &[u8]) -> usize {
     len
 }
 
-fn leading_blanks(bytes: &[u8]) -> usize {
-    bytes
-        .iter()
-        .take_while(|&&b| matches!(b, b' ' | b'\t' | 0x0C))
-        .count()
-}
-
 /// Skips a quoted string body up to `|delim}`. Returns whether it closed.
 fn skip_quoted_body(cur: &mut Cursor<'_>, delim: &[u8]) -> bool {
     for _ in 0..=cur.remaining() {
@@ -302,19 +283,13 @@ fn skip_quoted_body(cur: &mut Cursor<'_>, delim: &[u8]) -> bool {
 /// Length of a line directive `# 12 "file"` at the start of `rest`, up to
 /// its line break, or None if `rest` does not start one.
 fn directive_len(rest: &[u8]) -> Option<usize> {
-    let blank = |b: &u8| matches!(b, b' ' | b'\t');
-    let mut i = 1;
-    i += rest.get(i..)?.iter().take_while(|b| blank(b)).count();
-    let digits = rest
-        .get(i..)?
-        .iter()
-        .take_while(|b| b.is_ascii_digit())
-        .count();
+    let mut i = 1 + run_len(rest, 1, is_blank);
+    let digits = run_len(rest, i, |b| b.is_ascii_digit());
     if digits == 0 {
         return None;
     }
     i += digits;
-    i += rest.get(i..)?.iter().take_while(|b| blank(b)).count();
+    i += run_len(rest, i, is_blank);
     if rest.get(i) != Some(&b'"') {
         return None;
     }
@@ -327,13 +302,7 @@ fn directive_len(rest: &[u8]) -> Option<usize> {
         return None;
     }
     i += close + 1;
-    let tail = rest.get(i..)?;
-    Some(
-        i + tail
-            .iter()
-            .take_while(|&&b| b != b'\n' && b != b'\r')
-            .count(),
-    )
+    Some(i + run_len(rest, i, |b| b != b'\n' && b != b'\r'))
 }
 
 /// True if `src` may hold a Camlp4 quotation, `<:name<`.

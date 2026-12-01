@@ -15,7 +15,7 @@ use self::literal::{
     skip_subexpression,
 };
 use crate::{
-    bytes::{is_blank, trim_start},
+    bytes::{is_blank, leading, trailing, trim_start},
     cursor::{ByteSet, Cursor, Run, byte_set, utf8_width},
     emit::{Emitter, Gap, Kind},
     scan::Anomaly,
@@ -37,12 +37,7 @@ pub fn run(src: &[u8], emit: &mut Emitter<'_>) -> Result<(), Anomaly> {
         plain_until: 0,
     };
     ps.cur.copy_bom(ps.emit);
-    if ps.cur.at(b"#!") {
-        let start = ps.cur.pos();
-        ps.cur.set(ps.cur.line_end(true));
-        let text = ps.cur.since(start);
-        ps.emit.comment(text, Kind::Directive, Gap::Space);
-    }
+    ps.cur.shebang(ps.emit, Kind::Directive);
     ps.scan()
 }
 
@@ -84,9 +79,7 @@ impl PowerShell<'_, '_, '_> {
                 self.glued = false;
             }
             (b'\n' | b'\r', _) => {
-                self.run.flush(&self.cur, self.emit);
-                self.cur.eat_line_break(true);
-                self.emit.newline();
+                self.run.line_break(&mut self.cur, self.emit);
                 self.glued = false;
             }
             (b'#', _) if self.glued => self.glued_hash()?,
@@ -323,7 +316,7 @@ impl PowerShell<'_, '_, '_> {
     /// True if only blanks precede `start` on its line.
     fn first_on_line(&self, start: usize) -> bool {
         let head = self.cur.slice(0, start);
-        let blanks = head.iter().rev().take_while(|&&b| is_blank(b)).count();
+        let blanks = trailing(head, is_blank);
         let before = start - blanks;
         before == 0
             || matches!(self.cur.slice(before - 1, before), b"\n" | b"\r")
@@ -355,27 +348,26 @@ impl PowerShell<'_, '_, '_> {
 /// `#requires`, which the engine checks before running the script, and
 /// the `#region` markers that editors fold on.
 fn is_directive(text: &[u8]) -> bool {
-    let lower = |n: usize| text.get(..n).map(<[u8]>::to_ascii_lowercase);
-    lower(9).is_some_and(|t| t == b"#requires")
+    let starts = |p: &[u8]| {
+        text.get(..p.len())
+            .is_some_and(|h| h.eq_ignore_ascii_case(p))
+    };
+    starts(b"#requires")
         || [&b"#region"[..], b"#endregion"].iter().any(|marker| {
-            lower(marker.len()).is_some_and(|t| t == *marker)
-                && text
-                    .get(marker.len())
-                    .is_none_or(|&b| b.is_ascii_whitespace())
+            starts(marker)
+                && text.get(marker.len()).is_none_or(u8::is_ascii_whitespace)
         })
 }
 
 /// True for `# SIG # Begin signature block` or its `End` line, compared
 /// as the engine does: ignoring case and whitespace.
 fn signature_line(text: &[u8], which: &[u8]) -> bool {
-    let mut want = b"#sig#".to_vec();
-    want.extend_from_slice(which);
-    want.extend_from_slice(b"signatureblock");
-    let mut got = text
+    let want = b"#sig#".iter().chain(which).chain(b"signatureblock");
+    let got = text
         .iter()
         .filter(|b| !b.is_ascii_whitespace())
         .map(u8::to_ascii_lowercase);
-    want.iter().all(|&w| got.next() == Some(w)) && got.next().is_none()
+    want.copied().eq(got)
 }
 
 /// True if `line`, after blanks, is a comment-based help keyword such as
@@ -384,7 +376,7 @@ fn help_keyword(line: &[u8]) -> bool {
     let Some(word) = trim_start(line, is_blank).strip_prefix(b".") else {
         return false;
     };
-    let len = word.iter().take_while(|b| b.is_ascii_alphabetic()).count();
+    let len = leading(word, |b| b.is_ascii_alphabetic());
     let (name, tail) = word.split_at(len);
     tail.first().is_none_or(u8::is_ascii_whitespace)
         && HELP_KEYWORDS.iter().any(|k| name.eq_ignore_ascii_case(k))

@@ -5,8 +5,7 @@
 
 use memchr::memmem;
 
-use super::run_len;
-use crate::bytes::leading;
+use crate::bytes::{leading, run_len};
 
 /// Deepest element nesting followed.
 const MAX_DEPTH: usize = 64;

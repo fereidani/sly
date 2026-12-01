@@ -3,7 +3,10 @@
 
 use memchr::memchr;
 
-use crate::{bytes::is_blank, emit::Kind};
+use crate::{
+    bytes::{is_blank, leading},
+    emit::Kind,
+};
 
 /// One physical line of the source.
 #[derive(Clone, Copy, Debug)]
@@ -48,11 +51,7 @@ impl Line {
 /// directive.
 pub fn comment_kind(text: &[u8], sentinel: bool) -> Kind {
     let body = text.get(1..).unwrap_or_default();
-    let letters = body
-        .iter()
-        .take(4)
-        .take_while(|b| b.is_ascii_alphabetic())
-        .count();
+    let letters = leading(body, |b| b.is_ascii_alphabetic()).min(4);
     let marked = body.get(letters) == Some(&b'$')
         || body
             .get(..4)

@@ -13,11 +13,10 @@ use self::line::{
 };
 use crate::{
     bytes::{is_blank, leading, trim_end},
+    cursor::BOM,
     emit::{Emitter, Gap, Kind},
     scan::Anomaly,
 };
-
-const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// Compresses a makefile into `emit`.
 ///

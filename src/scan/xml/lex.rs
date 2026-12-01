@@ -3,7 +3,7 @@
 
 use memchr::{memchr, memmem};
 
-use crate::scan::Anomaly;
+use crate::{bytes::leading, scan::Anomaly};
 
 /// True for the whitespace XML separates tokens with.
 pub const fn is_space(b: u8) -> bool {
@@ -25,9 +25,7 @@ pub const fn is_name_byte(b: u8) -> bool {
 /// there.
 pub fn name_len(rest: &[u8]) -> usize {
     match rest.first() {
-        Some(&b) if is_name_start(b) => {
-            rest.iter().take_while(|&&b| is_name_byte(b)).count()
-        }
+        Some(&b) if is_name_start(b) => leading(rest, is_name_byte),
         _ => 0,
     }
 }

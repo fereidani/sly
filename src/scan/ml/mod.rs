@@ -8,6 +8,7 @@ mod fsharp;
 mod ocaml;
 
 use crate::{
+    bytes::leading,
     cursor::{Cursor, Run},
     emit::{Emitter, Gap, Kind},
     scan::Anomaly,
@@ -115,8 +116,7 @@ impl Ml<'_, '_, '_> {
                     Dialect::OCaml => self.cur.remaining(),
                     Dialect::FSharp => 1,
                 };
-                let rest = self.cur.rest().iter().take(most);
-                let crs = rest.take_while(|&&c| c == b'\r').count();
+                let crs = leading(self.cur.rest(), |c| c == b'\r').min(most);
                 if self.cur.peek_at(crs) == Some(b'\n') {
                     self.line_break(crs + 1);
                 } else {
@@ -175,7 +175,7 @@ impl Ml<'_, '_, '_> {
             self.before_token();
         }
         if fresh
-            && dialect_is_ocaml(self.dialect)
+            && self.dialect == Dialect::OCaml
             && start != self.bol
             && self.cur.peek() == Some(b'#')
         {
@@ -191,7 +191,7 @@ impl Ml<'_, '_, '_> {
             // scanner decides about a quote after one.
             let continues = self.cur.peek() == Some(b'\'')
                 && self.cur.prev().is_some_and(|b| {
-                    is_ident_byte(b) && (dialect_is_ocaml(dialect) || b < 0x80)
+                    is_ident_byte(b) && (dialect == Dialect::OCaml || b < 0x80)
                 });
             if !continues {
                 break;
@@ -208,7 +208,7 @@ impl Ml<'_, '_, '_> {
     fn before_token(&mut self) {
         if self.after_doc
             && self.lines == Lines::Blank
-            && dialect_is_ocaml(self.dialect)
+            && self.dialect == Dialect::OCaml
         {
             self.blank_line();
         }
@@ -242,7 +242,7 @@ impl Ml<'_, '_, '_> {
         let spans = text.contains(&b'\n');
         let gap = if spans { Gap::Newline } else { Gap::Space };
         if kind == Kind::Doc && self.emit.keeps(kind) {
-            if self.lines == Lines::Blank && dialect_is_ocaml(self.dialect) {
+            if self.lines == Lines::Blank && self.dialect == Dialect::OCaml {
                 self.blank_line();
             }
             self.emit.comment(text, kind, gap);
@@ -299,10 +299,6 @@ const fn is_special(dialect: Dialect, b: u8) -> bool {
     }
 }
 
-const fn dialect_is_ocaml(dialect: Dialect) -> bool {
-    matches!(dialect, Dialect::OCaml)
-}
-
 /// True for bytes that may continue an identifier: ASCII letters, digits,
 /// `_`, `'` and the bytes of any UTF-8 character.
 const fn is_ident_byte(b: u8) -> bool {
@@ -317,9 +313,18 @@ const fn is_ident_start(b: u8) -> bool {
 /// Length of the identifier at the start of `bytes`, or 0.
 fn ident_len(bytes: &[u8]) -> usize {
     match bytes.first() {
-        Some(&b) if is_ident_start(b) => {
-            bytes.iter().take_while(|&&b| is_ident_byte(b)).count()
-        }
+        Some(&b) if is_ident_start(b) => leading(bytes, is_ident_byte),
         _ => 0,
+    }
+}
+
+/// `(**` opens documentation for ocamldoc, odoc and fsdocs, except in
+/// `(**)` and `(***`, which they leave alone.
+fn comment_kind(text: &[u8]) -> Kind {
+    if text.starts_with(b"(**") && !text.starts_with(b"(***") && text != b"(**)"
+    {
+        Kind::Doc
+    } else {
+        Kind::Plain
     }
 }

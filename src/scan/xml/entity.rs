@@ -11,7 +11,10 @@ use super::lex::{
     Reference, cdata_len, char_number, comment_len, is_space, name_len, pi_len,
     quoted_len, reference,
 };
-use crate::scan::Anomaly;
+use crate::{
+    bytes::{leading, run_len},
+    scan::Anomaly,
+};
 
 /// Longest replacement text, with every reference in it expanded, that
 /// an entity may have.
@@ -189,10 +192,9 @@ impl<'a> Entities<'a> {
         let mut at = 1 + n;
         // Every step reads an attribute or ends the tag.
         for _ in 0..=tail.len() {
-            let rest = tail.get(at..).unwrap_or_default();
-            let spaces = rest.iter().take_while(|&&b| is_space(b)).count();
-            let rest = rest.get(spaces..).unwrap_or_default();
+            let spaces = run_len(tail, at, is_space);
             at += spaces;
+            let rest = tail.get(at..).unwrap_or_default();
             if rest.starts_with(b">") || rest.starts_with(b"/>") {
                 let empty = rest.starts_with(b"/>");
                 let name = body.get(..n).unwrap_or_default();
@@ -240,7 +242,7 @@ fn end_tag(tail: &[u8]) -> Result<(&[u8], usize), Anomaly> {
     let body = tail.get(2..).unwrap_or_default();
     let n = name_len(body);
     let rest = body.get(n..).unwrap_or_default();
-    let spaces = rest.iter().take_while(|&&b| is_space(b)).count();
+    let spaces = leading(rest, is_space);
     if n == 0 || rest.get(spaces) != Some(&b'>') {
         return Err(Anomaly::Malformed);
     }

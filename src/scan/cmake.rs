@@ -5,6 +5,7 @@
 //! break only separates arguments, so the arguments come out on one line.
 
 use crate::{
+    bytes::{leading, run_len},
     cursor::Cursor,
     emit::{Emitter, Gap, Kind},
     scan::Anomaly,
@@ -286,7 +287,7 @@ impl CMake<'_, '_, '_> {
                 return false;
             };
             let after = rest.get(i + 1..).unwrap_or_default();
-            let run = after.iter().take_while(|&&b| b == b'=').count();
+            let run = leading(after, |b| b == b'=');
             if run == eq && after.get(run) == Some(&b']') {
                 self.cur.bump(i + run + 2);
                 return true;
@@ -301,7 +302,7 @@ impl CMake<'_, '_, '_> {
 
 /// Length of a bracket opener `[`, `=`s, `[` at the start of `text`.
 fn bracket_open(text: &[u8]) -> Option<usize> {
-    let eq = text.get(1..)?.iter().take_while(|&&b| b == b'=').count();
+    let eq = run_len(text, 1, |b| b == b'=');
     (text.first() == Some(&b'[') && text.get(1 + eq) == Some(&b'['))
         .then_some(eq + 2)
 }
@@ -339,7 +340,7 @@ fn unquoted_len(text: &[u8]) -> usize {
     let mut pos = match text.first() {
         Some(b'=') => 1,
         Some(b'[') => {
-            let eq = leading_eq(text, 1);
+            let eq = run_len(text, 1, |b| b == b'=');
             match element(text, 1 + eq, true) {
                 0 => return 0,
                 n => 1 + eq + n,
@@ -363,14 +364,6 @@ fn unquoted_len(text: &[u8]) -> usize {
     pos
 }
 
-fn leading_eq(text: &[u8], from: usize) -> usize {
-    text.get(from..)
-        .unwrap_or_default()
-        .iter()
-        .take_while(|&&b| b == b'=')
-        .count()
-}
-
 /// Length of one element at `at`: a `$(VAR)` reference, an unquoted byte
 /// or escape, or with `quoted`, a quoted part.
 fn element(text: &[u8], at: usize, quoted: bool) -> usize {
@@ -392,12 +385,7 @@ fn make_var(text: &[u8], at: usize) -> usize {
     if !rest.starts_with(b"$(") {
         return 0;
     }
-    let name = rest
-        .get(2..)
-        .unwrap_or_default()
-        .iter()
-        .take_while(|&&b| b.is_ascii_alphanumeric() || b == b'_')
-        .count();
+    let name = run_len(rest, 2, |b| b.is_ascii_alphanumeric() || b == b'_');
     if rest.get(2 + name) == Some(&b')') {
         name + 3
     } else {

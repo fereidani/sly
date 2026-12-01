@@ -36,12 +36,7 @@ pub fn run(src: &[u8], emit: &mut Emitter<'_>) -> Result<(), Anomaly> {
         closes: [0; MAX_DEPTH],
         open: 0,
     };
-    if shell.cur.at(b"#!") {
-        shell.cur.set(shell.cur.line_end(true));
-        shell
-            .emit
-            .comment(shell.cur.since(0), Kind::Directive, Gap::Space);
-    }
+    shell.cur.shebang(shell.emit, Kind::Directive);
     shell.scan()
 }
 
@@ -83,9 +78,7 @@ impl Shell<'_, '_, '_> {
                 self.emit.space();
             }
             b'\n' | b'\r' => {
-                self.run.flush(&self.cur, self.emit);
-                self.cur.eat_line_break(true);
-                self.emit.newline();
+                self.run.line_break(&mut self.cur, self.emit);
                 self.heredocs.bodies(&mut self.cur, self.emit);
             }
             b'#' if !self.joins_word() && word_start(self.cur.prev()) => {

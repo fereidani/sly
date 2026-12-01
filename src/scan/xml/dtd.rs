@@ -156,12 +156,9 @@ impl<'a> Scanner<'a, '_, '_> {
                     self.gap(true);
                 }
                 Some(_) => {
-                    let n = rest
-                        .iter()
-                        .take_while(|&&b| {
-                            !is_space(b) && b != b'"' && b != b'\''
-                        })
-                        .count();
+                    let n = leading(rest, |b| {
+                        !is_space(b) && b != b'"' && b != b'\''
+                    });
                     // The internal subset may not reference parameter
                     // entities inside a declaration.
                     let word = rest.get(..n).unwrap_or_default();
@@ -183,7 +180,7 @@ impl<'a> Scanner<'a, '_, '_> {
     /// well-formed refuses the document.
     fn entity(&mut self, decl: &'a [u8]) -> Result<(), Anomaly> {
         let body = decl.get(8..).unwrap_or_default();
-        let lead = body.iter().take_while(|&&b| is_space(b)).count();
+        let lead = leading(body, is_space);
         let body = body.get(lead..).unwrap_or_default();
         if lead == 0 {
             return Ok(());

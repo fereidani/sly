@@ -1,7 +1,10 @@
 //! Lexical tables for the languages the table scanner handles.
 
 use super::{BASE, Block, Escape, Interp, Layout, Line, Nesting, Str, Table};
-use crate::emit::{Gap, Kind};
+use crate::{
+    emit::{Gap, Kind},
+    scan::is_doc_comment,
+};
 
 const SLASHES: Line = Line {
     marker: b"//",
@@ -118,13 +121,7 @@ const fn doc_if(doc: bool) -> Kind {
 /// `///`, `//!`, `/**` and `/*!` documentation, as in Doxygen-style
 /// languages.
 fn slash_doc(text: &[u8]) -> Kind {
-    let line = (text.starts_with(b"///") && !text.starts_with(b"////"))
-        || text.starts_with(b"//!");
-    let block = (text.starts_with(b"/**")
-        && text != b"/**/"
-        && !text.starts_with(b"/***"))
-        || text.starts_with(b"/*!");
-    doc_if(line || block)
+    doc_if(is_doc_comment(text))
 }
 
 /// C-style comments with Doxygen-style documentation.

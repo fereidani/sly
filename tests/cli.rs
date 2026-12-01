@@ -129,6 +129,16 @@ fn output_file_is_not_read_back() {
 }
 
 #[test]
+fn input_named_as_the_output_is_refused_unharmed() {
+    let dir = project("same");
+    let out = sly(&dir, &["src/main.rs", "-o", "src/main.rs"], None);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("output file"));
+    let text = fs::read_to_string(dir.join("src/main.rs")).unwrap();
+    assert_eq!(text, "fn main() {\n    // hi\n    run();\n}\n");
+}
+
+#[test]
 fn markdown_fences_outgrow_backticks_in_the_code() {
     let dir = sandbox("markdown");
     write(&dir, "a.js", "const t = `x ``` y`;\n");

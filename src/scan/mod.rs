@@ -33,6 +33,17 @@ use table::specs;
 
 use crate::{emit::Emitter, lang::Lang};
 
+/// True for a `///`, `//!`, `/**` or `/*!` documentation comment, but not
+/// for `////`, `/***` or the empty `/**/`.
+pub(crate) fn is_doc_comment(text: &[u8]) -> bool {
+    (text.starts_with(b"///") && !text.starts_with(b"////"))
+        || text.starts_with(b"//!")
+        || (text.starts_with(b"/**")
+            && !text.starts_with(b"/***")
+            && text != b"/**/")
+        || text.starts_with(b"/*!")
+}
+
 /// Runs the scanner for `lang` over `src`.
 ///
 /// # Errors
@@ -44,84 +55,75 @@ pub fn run(
     src: &[u8],
     emit: &mut Emitter<'_>,
 ) -> Result<(), Anomaly> {
-    let table = match lang {
-        Lang::Rust => return rust::run(src, emit),
-        Lang::C | Lang::ObjC => return c::run(src, c::Dialect::C, emit),
-        Lang::Cpp => return c::run(src, c::Dialect::Cpp, emit),
-        Lang::Go => return go::run(src, emit),
+    match lang {
+        Lang::Rust => rust::run(src, emit),
+        Lang::C | Lang::ObjC => c::run(src, c::Dialect::C, emit),
+        Lang::Cpp => c::run(src, c::Dialect::Cpp, emit),
+        Lang::Go => go::run(src, emit),
         Lang::Python => {
             coding::guard(lang, src)?;
-            return python::run(src, emit);
+            python::run(src, emit)
         }
-        Lang::Php => return php::run(src, emit),
-        Lang::Js => return js::run(src, js::Dialect::Js, emit),
-        Lang::JsModule => return js::run(src, js::Dialect::Module, emit),
-        Lang::Ts => return js::run(src, js::Dialect::Ts, emit),
-        Lang::Tsx => return js::run(src, js::Dialect::Tsx, emit),
+        Lang::Php => php::run(src, emit),
+        Lang::Js => js::run(src, js::Dialect::Js, emit),
+        Lang::JsModule => js::run(src, js::Dialect::Module, emit),
+        Lang::Ts => js::run(src, js::Dialect::Ts, emit),
+        Lang::Tsx => js::run(src, js::Dialect::Tsx, emit),
         Lang::Ruby => {
             coding::guard(lang, src)?;
-            return script::run(src, script::Dialect::Ruby, emit);
+            script::run(src, script::Dialect::Ruby, emit)
         }
-        Lang::Perl => return script::run(src, script::Dialect::Perl, emit),
-        Lang::Shell => return shell::run(src, emit),
-        Lang::Yaml => return yaml::run(src, emit),
-        Lang::Java => &specs::JAVA,
-        Lang::CSharp => &specs::CSHARP,
-        Lang::Kotlin => &specs::KOTLIN,
-        Lang::Swift => &specs::SWIFT,
-        Lang::Scala => &specs::SCALA,
-        Lang::Dart => &specs::DART,
-        Lang::Solidity => &specs::SOLIDITY,
-        Lang::Lua => &specs::LUA,
-        Lang::Zig => &specs::ZIG,
-        Lang::Sql => &specs::SQL,
-        Lang::Hcl => &specs::HCL,
-        Lang::R => &specs::R,
-        Lang::Julia => &specs::JULIA,
-        Lang::Haskell => &specs::HASKELL,
-        Lang::Elixir => &specs::ELIXIR,
-        Lang::Erlang => &specs::ERLANG,
-        Lang::Json => &specs::JSON,
-        Lang::Toml => &specs::TOML,
-        Lang::Css => &specs::CSS,
-        Lang::Scss => &specs::SCSS,
-        Lang::Less => &specs::LESS,
-        Lang::Vue => return html::run_as(src, html::Dialect::Vue, emit),
-        Lang::Svelte => {
-            return html::run_as(src, html::Dialect::Svelte, emit);
-        }
-        Lang::Html => return html::run(src, emit),
-        Lang::Asm => return asm::run(src, asm::Dialect::Gas, emit),
-        Lang::AsmCpp => return asm::run(src, asm::Dialect::GasCpp, emit),
-        Lang::GoAsm => return asm::run(src, asm::Dialect::Go, emit),
-        Lang::Nasm => return asm::run(src, asm::Dialect::Nasm, emit),
-        Lang::Masm => return asm::run(src, asm::Dialect::Masm, emit),
-        Lang::Xml => return xml::run(src, emit),
-        Lang::Make => return make::run(src, emit),
-        Lang::CMake => return cmake::run(src, emit),
-        Lang::Dockerfile => return docker::run(src, emit),
-        Lang::Fortran => {
-            return fortran::run(src, fortran::Dialect::FREE, emit);
-        }
-        Lang::FortranCpp => {
-            return fortran::run(src, fortran::Dialect::FREE_CPP, emit);
-        }
-        Lang::FortranFixed => {
-            return fortran::run(src, fortran::Dialect::FIXED, emit);
-        }
+        Lang::Perl => script::run(src, script::Dialect::Perl, emit),
+        Lang::Shell => shell::run(src, emit),
+        Lang::Yaml => yaml::run(src, emit),
+        Lang::Java => table::run(src, &specs::JAVA, emit),
+        Lang::CSharp => table::run(src, &specs::CSHARP, emit),
+        Lang::Kotlin => table::run(src, &specs::KOTLIN, emit),
+        Lang::Swift => table::run(src, &specs::SWIFT, emit),
+        Lang::Scala => table::run(src, &specs::SCALA, emit),
+        Lang::Dart => table::run(src, &specs::DART, emit),
+        Lang::Solidity => table::run(src, &specs::SOLIDITY, emit),
+        Lang::Lua => table::run(src, &specs::LUA, emit),
+        Lang::Zig => table::run(src, &specs::ZIG, emit),
+        Lang::Sql => table::run(src, &specs::SQL, emit),
+        Lang::Hcl => table::run(src, &specs::HCL, emit),
+        Lang::R => table::run(src, &specs::R, emit),
+        Lang::Julia => table::run(src, &specs::JULIA, emit),
+        Lang::Haskell => table::run(src, &specs::HASKELL, emit),
+        Lang::Elixir => table::run(src, &specs::ELIXIR, emit),
+        Lang::Erlang => table::run(src, &specs::ERLANG, emit),
+        Lang::Json => table::run(src, &specs::JSON, emit),
+        Lang::Toml => table::run(src, &specs::TOML, emit),
+        Lang::Css => table::run(src, &specs::CSS, emit),
+        Lang::Scss => table::run(src, &specs::SCSS, emit),
+        Lang::Less => table::run(src, &specs::LESS, emit),
+        Lang::Vue => html::run_as(src, html::Dialect::Vue, emit),
+        Lang::Svelte => html::run_as(src, html::Dialect::Svelte, emit),
+        Lang::Html => html::run(src, emit),
+        Lang::Asm => asm::run(src, asm::Dialect::Gas, emit),
+        Lang::AsmCpp => asm::run(src, asm::Dialect::GasCpp, emit),
+        Lang::GoAsm => asm::run(src, asm::Dialect::Go, emit),
+        Lang::Nasm => asm::run(src, asm::Dialect::Nasm, emit),
+        Lang::Masm => asm::run(src, asm::Dialect::Masm, emit),
+        Lang::Xml => xml::run(src, emit),
+        Lang::Make => make::run(src, emit),
+        Lang::CMake => cmake::run(src, emit),
+        Lang::Dockerfile => docker::run(src, emit),
+        Lang::Fortran => fortran::run(src, fortran::Dialect::FREE, emit),
+        Lang::FortranCpp => fortran::run(src, fortran::Dialect::FREE_CPP, emit),
+        Lang::FortranFixed => fortran::run(src, fortran::Dialect::FIXED, emit),
         Lang::FortranFixedCpp => {
-            return fortran::run(src, fortran::Dialect::FIXED_CPP, emit);
+            fortran::run(src, fortran::Dialect::FIXED_CPP, emit)
         }
-        Lang::OCaml => return ml::run(src, ml::Dialect::OCaml, emit),
-        Lang::FSharp => return ml::run(src, ml::Dialect::FSharp, emit),
-        Lang::Nix => return nix::run(src, emit),
-        Lang::PowerShell => return powershell::run(src, emit),
-        Lang::Lisp => return lisp::run(src, lisp::Dialect::Common, emit),
-        Lang::Scheme => return lisp::run(src, lisp::Dialect::Scheme, emit),
-        Lang::Elisp => return lisp::run(src, lisp::Dialect::Emacs, emit),
-        Lang::Clojure => return lisp::run(src, lisp::Dialect::Clojure, emit),
-    };
-    table::run(src, table, emit)
+        Lang::OCaml => ml::run(src, ml::Dialect::OCaml, emit),
+        Lang::FSharp => ml::run(src, ml::Dialect::FSharp, emit),
+        Lang::Nix => nix::run(src, emit),
+        Lang::PowerShell => powershell::run(src, emit),
+        Lang::Lisp => lisp::run(src, lisp::Dialect::Common, emit),
+        Lang::Scheme => lisp::run(src, lisp::Dialect::Scheme, emit),
+        Lang::Elisp => lisp::run(src, lisp::Dialect::Emacs, emit),
+        Lang::Clojure => lisp::run(src, lisp::Dialect::Clojure, emit),
+    }
 }
 
 /// Why a scanner refused to compress a file.

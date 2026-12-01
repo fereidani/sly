@@ -3,7 +3,7 @@
 
 use memchr::memchr;
 
-use crate::bytes::{is_blank, trailing};
+use crate::bytes::{is_blank, run_len, trailing};
 
 /// One logical line: physical lines joined by backslash-newline.
 #[derive(Clone, Copy, Debug)]
@@ -247,13 +247,11 @@ pub fn assignment(text: &[u8]) -> Option<Assignment> {
     if name == 0 || !(first.is_ascii_alphanumeric() || first == b'_') {
         return None;
     }
-    let tail = text.get(name..)?;
-    let op_start = name + tail.iter().take_while(|&&b| is_blank(b)).count();
+    let op_start = name + run_len(text, name, is_blank);
     let rest = text.get(op_start..)?;
     let op = OPERATORS.iter().find(|op| rest.starts_with(op))?;
     let op_end = op_start + op.len();
-    let after = text.get(op_end..)?;
-    let value = op_end + after.iter().take_while(|&&b| is_blank(b)).count();
+    let value = op_end + run_len(text, op_end, is_blank);
     Some(Assignment {
         name,
         op: (op_start, op_end),

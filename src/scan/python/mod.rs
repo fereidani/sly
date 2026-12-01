@@ -79,15 +79,12 @@ impl Python<'_, '_, '_> {
     }
 
     fn shebang(&mut self) {
-        if self.cur.at(b"#!") {
-            self.cur.set(self.cur.line_end(true));
-            // The `#!` line may itself declare the encoding.
-            let kind = match self.coding {
-                Some((0, kind)) => kind,
-                _ => Kind::Directive,
-            };
-            self.emit.comment(self.cur.since(0), kind, Gap::Space);
-        }
+        // The `#!` line may itself declare the encoding.
+        let kind = match self.coding {
+            Some((0, kind)) => kind,
+            _ => Kind::Directive,
+        };
+        self.cur.shebang(self.emit, kind);
     }
 
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
@@ -98,10 +95,8 @@ impl Python<'_, '_, '_> {
                 self.emit.space();
             }
             b'\n' | b'\r' => {
-                self.run.flush(&self.cur, self.emit);
-                self.cur.eat_line_break(true);
+                self.run.line_break(&mut self.cur, self.emit);
                 self.line_begin = self.brackets == 0;
-                self.emit.newline();
             }
             b'#' => self.comment()?,
             b'\\' => self.backslash(),

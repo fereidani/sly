@@ -275,3 +275,24 @@ fn doc_comments_that_macros_read_stay() {
         "need_doc! {\n/// hello\nX /** y */\n}\n/// Kept.\n#[derive(Serialize)]\n/// Also kept.\nstruct S {\n/// Field.\na: u8,\n}\n#[derive(Debug)]\nstruct T;\nfn f() {}\n"
     );
 }
+
+#[test]
+fn default_variant_marker_is_not_a_macro() {
+    // `#[default]` belongs to the standard `Default` derive, which reads
+    // neither doc comments nor spacing.
+    let src = "#[derive(Default)]\nenum E {\n    /// First.\n    #[default]\n    A = 1 + 2,\n    /// Second.\n    B,\n}\n";
+    assert_eq!(
+        rs(src),
+        "#[derive(Default)]\nenum E {\n#[default]\nA = 1 + 2,\nB,\n}\n"
+    );
+    assert_eq!(
+        squeeze_with(Lang::Rust, src, TIGHT),
+        "#[derive(Default)]\nenum E{\n#[default]\nA=1+2,\nB,\n}\n"
+    );
+    // A procedural macro is defined, not applied, by its attribute.
+    let src = "/// Derives `Foo`.\n#[proc_macro_derive(Foo, attributes(foo))]\npub fn derive(input: TokenStream) -> TokenStream {\n    input\n}\n";
+    assert_eq!(
+        rs(src),
+        "#[proc_macro_derive(Foo, attributes(foo))]\npub fn derive(input: TokenStream) -> TokenStream {\ninput\n}\n"
+    );
+}

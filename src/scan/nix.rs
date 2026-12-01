@@ -8,6 +8,7 @@
 use memchr::{memchr2, memchr3};
 
 use crate::{
+    bytes::{leading, run_len},
     cursor::{ByteSet, Cursor, Run, byte_set},
     emit::{Emitter, Gap, Kind},
     scan::Anomaly,
@@ -85,11 +86,7 @@ impl Nix<'_, '_, '_> {
                 self.cur.eat_while(|b| matches!(b, b' ' | b'\t'));
                 self.emit.space();
             }
-            (b'\n' | b'\r', _) => {
-                self.run.flush(&self.cur, self.emit);
-                self.cur.eat_line_break(true);
-                self.emit.newline();
-            }
+            (b'\n' | b'\r', _) => self.run.line_break(&mut self.cur, self.emit),
             (b'#', _) => self.line_comment(),
             (b'/', Some(b'*')) => self.block_comment()?,
             (b'"', _) => self.string(1, false)?,
@@ -296,7 +293,7 @@ fn skip_indented(cur: &mut Cursor<'_>) -> Option<bool> {
 fn ident_len(text: &[u8]) -> usize {
     match text.first() {
         Some(b) if b.is_ascii_alphabetic() || *b == b'_' => {
-            1 + count(text.get(1..), |b| {
+            1 + run_len(text, 1, |b| {
                 b.is_ascii_alphanumeric() || matches!(b, b'_' | b'\'' | b'-')
             })
         }
@@ -309,13 +306,13 @@ fn uri_len(text: &[u8]) -> usize {
     if !text.first().is_some_and(u8::is_ascii_alphabetic) {
         return 0;
     }
-    let scheme = 1 + count(text.get(1..), |b| {
+    let scheme = 1 + run_len(text, 1, |b| {
         b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-')
     });
     if text.get(scheme) != Some(&b':') {
         return 0;
     }
-    match count(text.get(scheme + 1..), |b| URI_CHAR.contains(b)) {
+    match run_len(text, scheme + 1, |b| URI_CHAR.contains(b)) {
         0 => 0,
         n => scheme + 1 + n,
     }
@@ -324,7 +321,7 @@ fn uri_len(text: &[u8]) -> usize {
 /// An integer, or a float as `([1-9][0-9]*\.[0-9]*|0?\.[0-9]+)` with an
 /// optional exponent.
 fn number_len(text: &[u8]) -> usize {
-    let digits = |at: usize| count(text.get(at..), |b| b.is_ascii_digit());
+    let digits = |at: usize| run_len(text, at, |b| b.is_ascii_digit());
     let int = digits(0);
     let mantissa = match (text.first(), text.get(int)) {
         (Some(b'1'..=b'9'), Some(b'.')) => int + 1 + digits(int + 1),
@@ -341,13 +338,13 @@ fn number_len(text: &[u8]) -> usize {
 
 /// `[PATH_CHAR]*(/[PATH_CHAR]+)+/?`, or `[PATH_CHAR]*/` before `${`.
 fn path_len(text: &[u8]) -> usize {
-    let mut len = count(Some(text), |b| PATH_CHAR.contains(b));
+    let mut len = leading(text, |b| PATH_CHAR.contains(b));
     let mut segments = 0;
     for _ in 0..text.len() {
         if text.get(len) != Some(&b'/') {
             break;
         }
-        match count(text.get(len + 1..), |b| PATH_CHAR.contains(b)) {
+        match run_len(text, len + 1, |b| PATH_CHAR.contains(b)) {
             0 => break,
             n => len += 1 + n,
         }
@@ -374,13 +371,6 @@ fn operator_len(text: &[u8]) -> usize {
     } else {
         1
     }
-}
-
-fn count(text: Option<&[u8]>, keep: impl Fn(u8) -> bool) -> usize {
-    text.unwrap_or_default()
-        .iter()
-        .take_while(|&&b| keep(b))
-        .count()
 }
 
 /// Bytes that end a run of punctuation.

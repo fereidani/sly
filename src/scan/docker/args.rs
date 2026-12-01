@@ -2,7 +2,10 @@
 //! continued lines are joined: which runs of blanks only separate words,
 //! and which heredocs follow it.
 
-use crate::{bytes::is_blank, scan::Anomaly};
+use crate::{
+    bytes::{is_blank, leading, run_len, trim_start},
+    scan::Anomaly,
+};
 
 /// Most heredocs one instruction may open.
 pub const MAX_HEREDOCS: usize = 16;
@@ -319,11 +322,7 @@ pub fn is_json_array(text: &[u8]) -> bool {
 }
 
 fn json_space(text: &[u8], at: usize) -> usize {
-    let rest = text.get(at..).unwrap_or_default();
-    at + rest
-        .iter()
-        .take_while(|&&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-        .count()
+    at + run_len(text, at, |b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
 }
 
 /// End of the JSON string at `at`, or `None` if none is there.
@@ -366,12 +365,7 @@ fn heredocs(line: &[u8], docs: &mut Heredocs) -> Result<(), Anomaly> {
     }
     let mut pos = 0;
     for _ in 0..=line.len() {
-        pos += line
-            .get(pos..)
-            .unwrap_or_default()
-            .iter()
-            .take_while(|&&b| is_blank(b))
-            .count();
+        pos += run_len(line, pos, is_blank);
         if pos >= line.len() {
             return Ok(());
         }
@@ -404,13 +398,7 @@ fn word_end(line: &[u8], at: usize) -> Result<usize, Anomaly> {
                 i += 2 + close.ok_or(Anomaly::UnterminatedLiteral)?;
             }
             b'<' if line.get(i + 1) == Some(&b'<') => {
-                i += 2;
-                i += line
-                    .get(i..)
-                    .unwrap_or_default()
-                    .iter()
-                    .take_while(|&&b| is_blank(b))
-                    .count();
+                i += 2 + run_len(line, i + 2, is_blank);
             }
             _ => i += 1,
         }
@@ -438,15 +426,14 @@ fn heredoc(
     end: usize,
 ) -> Result<Option<Heredoc>, Anomaly> {
     let word = line.get(at..end).unwrap_or_default();
-    let digits = word.iter().take_while(|b| b.is_ascii_digit()).count();
+    let digits = leading(word, |b| b.is_ascii_digit());
     let Some(tail) = word.get(digits..).and_then(|w| w.strip_prefix(b"<<"))
     else {
         return Ok(None);
     };
     let chomp = tail.first() == Some(&b'-');
     let tail = tail.get(usize::from(chomp)..).unwrap_or_default();
-    let skip = tail.iter().take_while(|&&b| is_space(b)).count();
-    let name = tail.get(skip..).unwrap_or_default();
+    let name = trim_start(tail, is_space);
     if name.is_empty() || name.contains(&b'<') {
         return Ok(None);
     }

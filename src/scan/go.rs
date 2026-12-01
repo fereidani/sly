@@ -232,8 +232,7 @@ impl Go<'_, '_, '_> {
         if start < self.doc_until {
             return true;
         }
-        if !self.column_zero(start)
-            || !self.cur.slice(start, start + 2).eq(b"//")
+        if !self.column_zero(start) || self.cur.slice(start, start + 2) != b"//"
         {
             return false;
         }

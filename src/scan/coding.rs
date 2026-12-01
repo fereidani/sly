@@ -12,6 +12,7 @@ mod ruby;
 use super::Anomaly;
 use crate::{
     bytes::{is_blank, leading, trim_start},
+    cursor::BOM,
     emit::Kind,
     lang::Lang,
 };
@@ -155,11 +156,7 @@ struct Declaration<'a> {
 
 /// The declaration `lang` reads in `src`, after a UTF-8 byte order mark.
 fn declared(lang: Lang, src: &[u8]) -> Option<Declaration<'_>> {
-    let bom = if src.starts_with(b"\xEF\xBB\xBF") {
-        3
-    } else {
-        0
-    };
+    let bom = if src.starts_with(BOM) { BOM.len() } else { 0 };
     match lang {
         Lang::Python => python(src, bom),
         Lang::Ruby => ruby(src, bom),

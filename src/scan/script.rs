@@ -9,7 +9,7 @@ mod ruby;
 
 use super::heredoc::Queue;
 use crate::{
-    bytes::{ends_with_word, is_blank, leading, trailing},
+    bytes::{ends_with_word, is_blank, leading, run_len, trailing},
     cursor::{
         Closing, Cursor, Indent, Run, heredoc_end, is_word_byte, is_word_start,
     },
@@ -147,12 +147,7 @@ pub fn run(
             Dialect::Perl => None,
         },
     };
-    if script.cur.at(b"#!") {
-        script.cur.set(script.cur.line_end(true));
-        script
-            .emit
-            .comment(script.cur.since(0), Kind::Directive, Gap::Space);
-    }
+    script.cur.shebang(script.emit, Kind::Directive);
     script.scan()
 }
 
@@ -297,9 +292,7 @@ impl<'a> Script<'a, '_, '_> {
                 self.emit.space();
             }
             b'\n' | b'\r' => {
-                self.run.flush(&self.cur, self.emit);
-                self.cur.eat_line_break(true);
-                self.emit.newline();
+                self.run.line_break(&mut self.cur, self.emit);
                 self.heredocs.bodies(&mut self.cur, self.emit);
                 self.line_begin = true;
                 // A Ruby line break ends a complete statement, so an
@@ -355,14 +348,9 @@ impl<'a> Script<'a, '_, '_> {
             b'/' if self.argument_next() => self.regex()?,
             b'/' => {
                 // Division, `/=`, or Perl's defined-or `//` and `//=`.
-                let len = 1 + self
-                    .cur
-                    .rest()
-                    .iter()
-                    .skip(1)
-                    .take(2)
-                    .take_while(|&&c| c == b'/' || c == b'=')
-                    .count();
+                let rest = self.cur.rest();
+                let len =
+                    1 + run_len(rest, 1, |c| c == b'/' || c == b'=').min(2);
                 self.code(len, Prev::Operator);
             }
             b'*' | b'@' | b'%'
@@ -689,7 +677,7 @@ impl<'a> Script<'a, '_, '_> {
         let local = !perl
             && !sigil
             && ruby::is_local_name(word)
-            && !self.cur.slice(start.saturating_sub(1), start).eq(b".");
+            && self.cur.slice(start.saturating_sub(1), start) != b".";
         if !perl && self.declared == Decl::Def {
             self.def_params();
         } else if !perl && !sigil {

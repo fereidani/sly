@@ -8,11 +8,11 @@ use memchr::{memchr, memchr2, memchr3, memmem};
 
 use crate::{
     bytes::{is_blank, leading},
-    emit::Emitter,
+    emit::{Emitter, Gap, Kind},
 };
 
 /// The UTF-8 byte order mark.
-const BOM: &[u8] = b"\xEF\xBB\xBF";
+pub const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// Read position over one source buffer.
 #[derive(Clone, Copy, Debug)]
@@ -108,6 +108,18 @@ impl<'a> Cursor<'a> {
             self.copy(BOM.len(), emit);
         }
         bom
+    }
+
+    /// Passes over a `#!` line at the cursor as a comment of `kind`.
+    /// Returns whether there was one.
+    pub fn shebang(&mut self, emit: &mut Emitter<'_>, kind: Kind) -> bool {
+        let start = self.pos;
+        if !self.at(b"#!") {
+            return false;
+        }
+        self.set(self.line_end(true));
+        emit.comment(self.since(start), kind, Gap::Space);
+        true
     }
 
     /// Advances over bytes matching `keep` and returns how many it skipped.
@@ -415,6 +427,13 @@ impl Run {
     /// Emits the open run up to the cursor.
     pub fn flush(&mut self, cur: &Cursor<'_>, emit: &mut Emitter<'_>) {
         self.flush_until(cur, cur.pos(), emit);
+    }
+
+    /// Emits the open run and passes over the line break at the cursor.
+    pub fn line_break(&mut self, cur: &mut Cursor<'_>, emit: &mut Emitter<'_>) {
+        self.flush(cur, emit);
+        cur.eat_line_break(true);
+        emit.newline();
     }
 
     /// Emits the open run up to `end`, which must not exceed the cursor.

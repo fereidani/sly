@@ -150,6 +150,20 @@ fn masm_comment_blocks_and_angle_text() {
 }
 
 #[test]
+fn escaped_quote_constant_stops_at_line_end() {
+    let src = "\tmov $'\\\n\tnop\n";
+    assert_eq!(gas(src), "mov $'\\\nnop\n");
+    let numbered = Options {
+        line_numbers: true,
+        ..Options::default()
+    };
+    assert_eq!(
+        squeeze_with(Lang::Asm, src, numbered),
+        "1|mov $'\\\n2|nop\n"
+    );
+}
+
+#[test]
 fn unterminated_block_comment_is_copied() {
     let (outcome, out) =
         attempt(Lang::Asm, "nop /* open\n", Options::default());

@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use ignore::{WalkBuilder, overrides::OverrideBuilder};
 
 use crate::lang::{Lang, extension};
@@ -96,6 +96,9 @@ impl Selection {
             if meta.is_dir() {
                 self.walk(path, entries, warnings)?;
                 continue;
+            }
+            if self.is_output(path) {
+                bail!("{} is also the output file", path.display());
             }
             let lang = self.lang.or_else(|| self.lang_of(path)).with_context(
                 || {

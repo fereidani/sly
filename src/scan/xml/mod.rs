@@ -26,7 +26,8 @@ use self::{
     },
 };
 use crate::{
-    cursor::Cursor,
+    bytes::leading,
+    cursor::{BOM, Cursor},
     emit::{Emitter, Gap, Kind},
     scan::{Anomaly, coding},
 };
@@ -44,9 +45,6 @@ const VERBATIM: [&[u8]; 6] = [
     b"literallayout",
     b"synopsis",
 ];
-
-/// The UTF-8 byte order mark.
-const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// Compresses an XML document into `emit`.
 ///
@@ -383,7 +381,7 @@ impl<'a> Scanner<'a, '_, '_> {
     /// `>` or `/>`. Returns whether there was any.
     fn tag_gap(&mut self) -> bool {
         let rest = self.cur.rest();
-        let n = rest.iter().take_while(|&&b| is_space(b)).count();
+        let n = leading(rest, is_space);
         let keep = rest.get(n).is_some_and(|&b| is_name_start(b));
         self.gap(keep)
     }

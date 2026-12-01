@@ -6,10 +6,9 @@ use memchr::memmem;
 
 use super::{
     CopyState, Escape, Found, Interp, Scanner, Str, Table, css, first_line,
-    run_len,
 };
 use crate::{
-    bytes::{is_blank, leading, trim_end},
+    bytes::{is_blank, leading, run_len, trim_end},
     cursor::{
         Closing, Cursor, Indent, closing_bracket, heredoc_end, is_word_byte,
         utf8_width,

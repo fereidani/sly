@@ -7,11 +7,10 @@
 use super::line::{Line, Statement, comment_kind, hides_syntax, hollerith};
 use crate::{
     bytes::{is_blank, leading, trim_end, trim_start},
+    cursor::BOM,
     emit::{Emitter, Gap},
     scan::Anomaly,
 };
-
-const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// Compresses free-form Fortran into `emit`.
 pub fn run(src: &[u8], emit: &mut Emitter<'_>) -> Result<(), Anomaly> {

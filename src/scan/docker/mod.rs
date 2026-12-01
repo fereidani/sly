@@ -11,7 +11,7 @@ mod args;
 use args::{Heredocs, shape};
 
 use crate::{
-    bytes::{is_blank, trim_end},
+    bytes::{is_blank, leading, trailing, trim_end, trim_start},
     cursor::Cursor,
     emit::{Emitter, Gap, Kind},
     scan::Anomaly,
@@ -283,7 +283,7 @@ impl Docker<'_, '_, '_> {
     /// Writes the instruction's lines: loose blanks shrink to one space,
     /// other bytes stay, and the whitespace ending the instruction goes.
     fn write_pieces(&mut self) {
-        let keep_to = self.line.len() - trailing_space(&self.line);
+        let keep_to = self.line.len() - trailing(&self.line, is_space);
         for i in 0..self.pieces.len() {
             match self.pieces.get(i).copied() {
                 Some(Piece::Text {
@@ -374,8 +374,7 @@ fn line_of(src: &[u8], at: usize) -> (&[u8], usize) {
 /// line. A line that starts with Unicode whitespace is refused, because
 /// the parser trims that too and the scanner does not.
 fn lead_trimmed(text: &[u8]) -> Result<&[u8], Anomaly> {
-    let skip = text.iter().take_while(|&&b| is_space(b)).count();
-    let rest = text.get(skip..).unwrap_or_default();
+    let rest = trim_start(text, is_space);
     if unicode_space(rest) {
         return Err(Anomaly::AmbiguousComment);
     }
@@ -403,11 +402,6 @@ fn is_empty_comment(body: &[u8]) -> bool {
         .all(|&b| is_space(b))
 }
 
-/// Number of whitespace bytes ending `line`.
-fn trailing_space(line: &[u8]) -> usize {
-    line.iter().rev().take_while(|&&b| is_space(b)).count()
-}
-
 /// Offset of the escape character that continues `text` on the next
 /// line: the last byte before trailing blanks, unless another escape
 /// character comes right before it.
@@ -429,9 +423,7 @@ fn directive(text: &[u8]) -> Result<Option<(Directive, &[u8])>, Anomaly> {
     let Some(rest) = text.strip_prefix(b"#") else {
         return Ok(None);
     };
-    let rest = rest
-        .get(rest.iter().take_while(|&&b| is_space(b)).count()..)
-        .unwrap_or_default();
+    let rest = trim_start(rest, is_space);
     let name_len = rest
         .iter()
         .enumerate()
@@ -440,10 +432,7 @@ fn directive(text: &[u8]) -> Result<Option<(Directive, &[u8])>, Anomaly> {
         })
         .count();
     let (name, after) = rest.split_at_checked(name_len).unwrap_or_default();
-    let after = after
-        .get(after.iter().take_while(|&&b| is_re_space(b)).count()..)
-        .unwrap_or_default();
-    let Some(value) = after.strip_prefix(b"=") else {
+    let Some(value) = trim_start(after, is_re_space).strip_prefix(b"=") else {
         return Ok(None);
     };
     let which = if name.eq_ignore_ascii_case(b"syntax") {
@@ -458,12 +447,9 @@ fn directive(text: &[u8]) -> Result<Option<(Directive, &[u8])>, Anomaly> {
     if value.is_empty() {
         return Ok(None);
     }
-    let start = value.iter().take_while(|&&b| is_re_space(b)).count();
-    let end = value.len()
-        - value.iter().rev().take_while(|&&b| is_re_space(b)).count();
-    match value.get(start..end) {
-        Some(v) if !v.is_empty() => Ok(Some((which, v))),
-        _ => Err(Anomaly::AmbiguousComment),
+    match trim_end(trim_start(value, is_re_space), is_re_space) {
+        [] => Err(Anomaly::AmbiguousComment),
+        value => Ok(Some((which, value))),
     }
 }
 
@@ -482,7 +468,7 @@ fn terminator(
         }
         let (text, next) = line_of(src, at);
         let tabs = if chomp {
-            text.iter().take_while(|&&b| b == b'\t').count()
+            leading(text, |b| b == b'\t')
         } else {
             0
         };
