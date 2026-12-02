@@ -268,11 +268,13 @@ fn file_id(_path: &Path) -> Option<FileId> {
 #[must_use]
 pub fn display(path: &Path) -> String {
     let text = path.to_string_lossy();
-    let text = if cfg!(windows) {
+    let mut text = if cfg!(windows) {
         text.replace('\\', "/")
     } else {
         text.into_owned()
     };
-    text.strip_prefix("./")
-        .map_or_else(|| text.clone(), str::to_owned)
+    if text.starts_with("./") {
+        text.drain(..2);
+    }
+    text
 }
