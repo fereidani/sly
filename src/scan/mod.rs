@@ -51,6 +51,7 @@ pub(crate) fn is_doc_comment(text: &[u8]) -> bool {
 ///
 /// Returns an [`Anomaly`] when the input cannot be compressed safely; the
 /// caller then copies the file unchanged.
+#[allow(clippy::too_many_lines, reason = "one arm per language")]
 pub fn run(
     lang: Lang,
     src: &[u8],
