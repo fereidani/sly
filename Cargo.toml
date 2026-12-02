@@ -11,10 +11,10 @@ categories = ["command-line-utilities", "development-tools", "text-processing"]
 keywords = ["llm", "code-review", "security-review", "tokens", "comments"]
 
 [dependencies]
-anyhow = "1.0.105"
-clap = { version = "4.6.10", features = ["derive"] }
-ignore = "0.4.35"
-memchr = "2.8.3"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+ignore = "0.4"
+memchr = "2"
 
 [lints.rust]
 unsafe_code = "forbid"
