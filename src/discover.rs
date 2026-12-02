@@ -297,13 +297,17 @@ fn file_id(meta: &fs::Metadata) -> FileId {
     (meta.dev(), meta.ino())
 }
 
-/// Without a portable file identity, every file shares one, so every
-/// path is resolved.
+/// Without a portable file identity, the length stands in for one: every
+/// path to a file sees the same length, so only files of equal length
+/// have their paths resolved.
 #[cfg(not(unix))]
-type FileId = ();
+type FileId = u64;
 
+/// Length of a file.
 #[cfg(not(unix))]
-const fn file_id(_meta: &fs::Metadata) -> FileId {}
+fn file_id(meta: &fs::Metadata) -> FileId {
+    meta.len()
+}
 
 /// The path as shown in the output: lossy UTF-8, `/` separators, no
 /// leading `./`.
