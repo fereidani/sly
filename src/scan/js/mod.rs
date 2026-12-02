@@ -248,8 +248,8 @@ impl Js<'_, '_, '_> {
         let start = self.cur.pos();
         self.code_token(b)?;
         let text = self.cur.since(start);
-        let trivia =
-            blank_len(text) > 0 || matches!(text, [b'/', b'/' | b'*', ..]);
+        let blank = blank_len(text) > 0;
+        let trivia = blank || matches!(text, [b'/', b'/' | b'*', ..]);
         let word = text
             .first()
             .is_some_and(|&b| b == b'\\' || is_ident_start(b));
@@ -259,7 +259,7 @@ impl Js<'_, '_, '_> {
         self.fresh = match text {
             [b'\n' | b'\r', ..] => true,
             [b'/', b'*', ..] => self.fresh || spans_lines(text),
-            _ if blank_len(text) > 0 => self.fresh,
+            _ if blank => self.fresh,
             _ => line_separator(text),
         };
         Ok(())
@@ -830,6 +830,7 @@ fn webpack_magic(body: &[u8]) -> bool {
 /// Length of the whitespace character other than a line break at the
 /// start of `s`, or 0. TypeScript also counts U+0085 and U+200B, which are
 /// errors elsewhere.
+#[inline]
 const fn blank_len(s: &[u8]) -> usize {
     match s {
         [b' ' | b'\t' | 0x0B | 0x0C, ..] => 1,
