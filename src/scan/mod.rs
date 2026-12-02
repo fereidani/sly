@@ -1,7 +1,6 @@
 //! One scanner per language family. Each walks the input once, hands
-//! code, literals and comments to the [`Emitter`](crate::emit::Emitter),
-//! and reports an [`Anomaly`] instead of guessing when the input stops
-//! making sense.
+//! code, literals and comments to the `Emitter`, and reports an
+//! [`Anomaly`] instead of guessing when the input stops making sense.
 
 pub(crate) mod asm;
 pub(crate) mod basic;
