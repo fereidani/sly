@@ -264,9 +264,12 @@ impl Rust<'_, '_, '_> {
             }
             _ => {}
         }
-        let word = self.cur.slice(start, self.cur.src_len());
-        self.cur.set(start + raw_ident_len(word));
-        if !KEYWORDS.contains(&self.cur.since(start)) {
+        // Only `r` may grow, into a raw identifier such as `r#type`.
+        if self.cur.since(start) == b"r" {
+            let word = self.cur.slice(start, self.cur.src_len());
+            self.cur.set(start + raw_ident_len(word));
+        }
+        if !is_keyword(self.cur.since(start)) {
             self.macro_call(start);
         }
         self.run.mark(start);
@@ -279,6 +282,11 @@ impl Rust<'_, '_, '_> {
     /// proc macros can see. Whitespace and comments may come between.
     fn macro_call(&mut self, start: usize) {
         let rest = self.cur.rest();
+        // Only whitespace or a comment may come before the `!`.
+        if !matches!(rest.first(), Some(b'!' | b'/')) && space_width(rest) == 0
+        {
+            return;
+        }
         let mut i = skip_trivia(rest, 0);
         if rest.get(i) != Some(&b'!') {
             return;
@@ -467,57 +475,60 @@ const fn unicode_space_width(s: &[u8]) -> usize {
     }
 }
 
-/// Keywords in every edition. Before `!` they start an expression, as in
-/// `if !(a)`, never a macro call.
-const KEYWORDS: &[&[u8]] = &[
-    b"as",
-    b"break",
-    b"const",
-    b"continue",
-    b"crate",
-    b"else",
-    b"enum",
-    b"extern",
-    b"false",
-    b"fn",
-    b"for",
-    b"if",
-    b"impl",
-    b"in",
-    b"let",
-    b"loop",
-    b"match",
-    b"mod",
-    b"move",
-    b"mut",
-    b"pub",
-    b"ref",
-    b"return",
-    b"self",
-    b"Self",
-    b"static",
-    b"struct",
-    b"super",
-    b"trait",
-    b"true",
-    b"type",
-    b"unsafe",
-    b"use",
-    b"where",
-    b"while",
-    b"abstract",
-    b"become",
-    b"box",
-    b"do",
-    b"final",
-    b"macro",
-    b"override",
-    b"priv",
-    b"typeof",
-    b"unsized",
-    b"virtual",
-    b"yield",
-];
+/// True for keywords of every edition. Before `!` they start an
+/// expression, as in `if !(a)`, never a macro call.
+const fn is_keyword(word: &[u8]) -> bool {
+    matches!(
+        word,
+        b"as"
+            | b"break"
+            | b"const"
+            | b"continue"
+            | b"crate"
+            | b"else"
+            | b"enum"
+            | b"extern"
+            | b"false"
+            | b"fn"
+            | b"for"
+            | b"if"
+            | b"impl"
+            | b"in"
+            | b"let"
+            | b"loop"
+            | b"match"
+            | b"mod"
+            | b"move"
+            | b"mut"
+            | b"pub"
+            | b"ref"
+            | b"return"
+            | b"self"
+            | b"Self"
+            | b"static"
+            | b"struct"
+            | b"super"
+            | b"trait"
+            | b"true"
+            | b"type"
+            | b"unsafe"
+            | b"use"
+            | b"where"
+            | b"while"
+            | b"abstract"
+            | b"become"
+            | b"box"
+            | b"do"
+            | b"final"
+            | b"macro"
+            | b"override"
+            | b"priv"
+            | b"typeof"
+            | b"unsized"
+            | b"virtual"
+            | b"yield"
+    )
+}
 
 const SPECIAL: ByteSet = byte_set!(|b| matches!(
     b,
