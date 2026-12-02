@@ -15,9 +15,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use memchr::{memchr, memmem};
+use memchr::{memchr, memchr_iter};
 
 use crate::{
+    bytes::contains,
     compress::{Options, Outcome, compress},
     discover::{Entry, Selection, Source},
     frame::Format,
@@ -447,13 +448,16 @@ fn is_generated(name: &str, src: &[u8]) -> bool {
         return true;
     }
     let head = src.get(..2048).unwrap_or(src);
-    head.split(|&b| b == b'\n').take(20).any(|line| {
-        memmem::find(line, b"@generated").is_some()
-            || (memmem::find(line, b"DO NOT EDIT").is_some()
+    // The first 20 lines; no marker spans a line break.
+    let end = memchr_iter(b'\n', head).nth(19).unwrap_or(head.len());
+    let head = head.get(..end).unwrap_or(head);
+    contains(head, b"@generated")
+        || head.split(|&b| b == b'\n').any(|line| {
+            contains(line, b"DO NOT EDIT")
                 && line
                     .windows(9)
-                    .any(|w| w.eq_ignore_ascii_case(b"generated")))
-    })
+                    .any(|w| w.eq_ignore_ascii_case(b"generated"))
+        })
 }
 
 /// Where the combined output goes.
