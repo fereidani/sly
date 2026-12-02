@@ -4,7 +4,9 @@
 
 use std::{
     fs,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
+    thread,
 };
 
 use anyhow::{Context, Result, bail};
@@ -30,6 +32,9 @@ pub struct Entry {
     pub display: String,
     /// Scanner to use.
     pub lang: Lang,
+    /// Size in bytes when the input was listed; 0 for standard input and
+    /// for a file that could not be read then.
+    pub size: u64,
 }
 
 impl Entry {
@@ -38,6 +43,7 @@ impl Entry {
             source: Source::File(path.to_path_buf()),
             display: display(path),
             lang,
+            size: 0,
         }
     }
 }
@@ -88,6 +94,7 @@ impl Selection {
                     source: Source::Stdin,
                     display: "<stdin>".to_owned(),
                     lang,
+                    size: 0,
                 });
                 continue;
             }
@@ -112,7 +119,9 @@ impl Selection {
         }
         entries.sort_by(|a, b| a.display.cmp(&b.display));
         entries.dedup_by(|a, b| a.display == b.display);
-        drop_aliases(entries);
+        let mut ids = Vec::new();
+        measure(entries, &mut ids);
+        drop_aliases(entries, &mut ids);
         Ok(())
     }
 
@@ -198,22 +207,58 @@ impl Selection {
     }
 }
 
+/// Fewest entries per thread worth a thread of its own while measuring.
+const MEASURE_CHUNK: usize = 512;
+
+/// Records the size of each file in `entries` and pushes its identity
+/// with its index to `ids`. One `stat` per file serves both; the calls
+/// are spread over threads, since each resolves a whole path.
+fn measure(entries: &mut [Entry], ids: &mut Vec<(FileId, usize)>) {
+    let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let chunk = entries.len().div_ceil(threads).max(MEASURE_CHUNK);
+    if entries.len() <= chunk {
+        measure_part(entries, 0, ids);
+        return;
+    }
+    let mut found = vec![Vec::new(); entries.len().div_ceil(chunk)];
+    thread::scope(|scope| {
+        for ((n, part), found) in
+            entries.chunks_mut(chunk).enumerate().zip(&mut found)
+        {
+            scope.spawn(move || measure_part(part, n * chunk, found));
+        }
+    });
+    for part in found {
+        ids.extend(part);
+    }
+}
+
+/// Measures `part`, which starts at index `offset` of the entries.
+fn measure_part(
+    part: &mut [Entry],
+    offset: usize,
+    ids: &mut Vec<(FileId, usize)>,
+) {
+    for (i, entry) in part.iter_mut().enumerate() {
+        let Source::File(path) = &entry.source else {
+            continue;
+        };
+        if let Ok(meta) = fs::metadata(path) {
+            entry.size = meta.len();
+            ids.push((file_id(&meta), offset + i));
+        }
+    }
+}
+
 /// Removes files already listed under another path, such as `sub/../a.c`
 /// next to `a.c`, keeping the first in display order. `entries` must be
-/// sorted by display path.
+/// sorted by display path, and `ids` holds the identity of each file with
+/// its index there.
 ///
 /// Two paths can only resolve to the same canonical path if they name the
-/// same file, so only entries that share a file identity are resolved;
-/// one `stat` per file is far cheaper than resolving every path.
-fn drop_aliases(entries: &mut Vec<Entry>) {
-    let mut ids: Vec<(FileId, usize)> = entries
-        .iter()
-        .enumerate()
-        .filter_map(|(i, entry)| match &entry.source {
-            Source::File(path) => file_id(path).map(|id| (id, i)),
-            Source::Stdin => None,
-        })
-        .collect();
+/// same file, so only entries that share a file identity are resolved,
+/// which is far cheaper than resolving every path.
+fn drop_aliases(entries: &mut Vec<Entry>, ids: &mut [(FileId, usize)]) {
     ids.sort_unstable();
     let mut alias = vec![false; entries.len()];
     let mut keys: Vec<(PathBuf, usize)> = Vec::new();
@@ -245,12 +290,11 @@ fn drop_aliases(entries: &mut Vec<Entry>) {
 #[cfg(unix)]
 type FileId = (u64, u64);
 
-/// Device and inode of the file `path` resolves to.
+/// Device and inode of a file.
 #[cfg(unix)]
-fn file_id(path: &Path) -> Option<FileId> {
+fn file_id(meta: &fs::Metadata) -> FileId {
     use std::os::unix::fs::MetadataExt as _;
-    let meta = fs::metadata(path).ok()?;
-    Some((meta.dev(), meta.ino()))
+    (meta.dev(), meta.ino())
 }
 
 /// Without a portable file identity, every file shares one, so every
@@ -259,9 +303,7 @@ fn file_id(path: &Path) -> Option<FileId> {
 type FileId = ();
 
 #[cfg(not(unix))]
-fn file_id(_path: &Path) -> Option<FileId> {
-    Some(())
-}
+const fn file_id(_meta: &fs::Metadata) -> FileId {}
 
 /// The path as shown in the output: lossy UTF-8, `/` separators, no
 /// leading `./`.
