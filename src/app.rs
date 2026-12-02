@@ -251,11 +251,16 @@ const MAX_BATCH: usize = 32;
 /// still spread over every thread.
 const BATCHES_PER_WORKER: usize = 8;
 
+/// Most input bytes in one batch, unless a single file is larger. Large
+/// files then run on separate threads instead of queueing on one while
+/// the others wait for the writer.
+const MAX_BATCH_BYTES: u64 = 1 << 20;
+
 /// A run of consecutive entries and the results of compressing them. The
 /// same buffers travel back and forth between the writer and the workers,
 /// so their allocations are reused.
 struct Batch {
-    /// Which batch this is; it covers entries from `index * size`.
+    /// Which batch this is; `Schedule::entries_of` gives its entries.
     index: usize,
     /// The framed files, back to back.
     framed: Vec<u8>,
@@ -273,8 +278,8 @@ struct Schedule<'r> {
     config: &'r Config,
     entries: &'r [Entry],
     workers: usize,
-    /// Entries per batch; at least 1.
-    size: usize,
+    /// Where each batch starts in `entries`, then where the last ends.
+    bounds: Vec<usize>,
     /// Number of batches.
     count: usize,
     /// Batches in flight; at least 1.
@@ -285,21 +290,35 @@ impl<'r> Schedule<'r> {
     fn new(config: &'r Config, entries: &'r [Entry], workers: usize) -> Self {
         let workers = workers.max(1);
         let wanted = entries.len() / (workers * BATCHES_PER_WORKER);
-        let size = wanted.clamp(1, MAX_BATCH);
+        let files = wanted.clamp(1, MAX_BATCH);
+        let mut bounds = vec![0];
+        let (mut len, mut bytes) = (0, 0_u64);
+        for (i, entry) in entries.iter().enumerate() {
+            let heavy = bytes.saturating_add(entry.size) > MAX_BATCH_BYTES;
+            if len == files || (len > 0 && heavy) {
+                bounds.push(i);
+                (len, bytes) = (0, 0);
+            }
+            len += 1;
+            bytes = bytes.saturating_add(entry.size);
+        }
+        if len > 0 {
+            bounds.push(entries.len());
+        }
         Self {
             config,
             entries,
             workers,
-            size,
-            count: entries.len().div_ceil(size),
+            count: bounds.len().saturating_sub(1),
+            bounds,
             window: workers.saturating_mul(AHEAD_PER_WORKER),
         }
     }
 
     /// The entries batch `index` covers.
     fn entries_of(&self, index: usize) -> &'r [Entry] {
-        let start = index.saturating_mul(self.size);
-        let end = start.saturating_add(self.size).min(self.entries.len());
+        let start = self.bounds.get(index).copied().unwrap_or_default();
+        let end = self.bounds.get(index + 1).copied().unwrap_or(start);
         self.entries.get(start..end).unwrap_or_default()
     }
 
