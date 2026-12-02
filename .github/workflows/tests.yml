@@ -1,0 +1,148 @@
+# Lints and tests sly on Linux, Windows and macOS. On Linux it also runs the
+# debug build over real source trees, and checks formatting, the repository
+# rules, the documentation and the dependency policy in deny.toml.
+#
+# The repository has no lockfile, so every run resolves the newest
+# dependencies, as `cargo install sly` does. The weekly run catches a
+# dependency release that breaks sly while nothing is pushed.
+#
+# Setup, once: under Settings > Actions > General, require approval for fork
+# pull request workflows from all external contributors, so that no outside
+# code runs before the owner has read it.
+
+name: tests
+
+on:
+  # Pushes take no path filter: GitHub skips a filtered workflow when it
+  # cannot diff the push, as when a force push replaces the root commit.
+  push:
+    branches: [main]
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - "logo.svg"
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request or to `main` cancels its older run.
+concurrency:
+  group: tests-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  RUSTUP_MAX_RETRIES: 10
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # A scanner that stops advancing would otherwise hold the runner for six
+    # hours.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --no-self-update
+          rustup default stable
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --no-fail-fast
+      # The debug build checks every `debug_assert!` and integer overflow,
+      # which release builds skip.
+      - name: Squeeze real source trees
+        if: runner.os == 'Linux'
+        run: |
+          rustup component add rust-src
+          flags=(--hidden --no-ignore --include-generated --max-size 0)
+          for root in "$(rustc --print sysroot)/lib/rustlib/src/rust/library" \
+            "$(go env GOROOT)/src" \
+            "$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" \
+            /usr/include; do
+            target/debug/sly "${flags[@]}" --stats "$root" > /dev/null
+            target/debug/sly "${flags[@]}" --tight --keep-docs --strip-directives -n \
+              "$root" > /dev/null
+          done
+
+  checks:
+    name: Format, rules and docs (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup toolchain install nightly --profile minimal --component rustfmt --no-self-update
+          rustup default stable
+      # rustfmt.toml sets options that only nightly rustfmt reads.
+      - name: Format
+        run: cargo +nightly fmt --check
+      - name: Repository rules
+        run: |
+          export LC_ALL=C
+          # git grep exits 1 when nothing matches; a match or an error fails.
+          none() {
+            local status=0
+            "$@" || status=$?
+            [ "$status" -eq 1 ]
+          }
+          # Only basic ASCII in tracked text files.
+          none git grep -nIP '[^\x00-\x7F]'
+          # Tests live in tests/, never beside the code.
+          none git grep -nE '#\[(cfg\(test\)|test)\]' -- src
+          # No Rust file over 1200 lines.
+          git ls-files -z -- '*.rs' | xargs -0 awk '
+            FNR == 1201 { print FILENAME ": over 1200 lines"; bad = 1 }
+            END { exit bad }'
+      - name: Documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps
+
+  deny:
+    name: Dependency policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DENY_VERSION: 0.22.2
+      # SHA-256 of the Linux archive of DENY_VERSION, from its release page.
+      DENY_SHA256: 9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust and cargo-deny
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          name="cargo-deny-$DENY_VERSION-x86_64-unknown-linux-musl"
+          curl -sSfL --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$DENY_VERSION/$name.tar.gz"
+          echo "$DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "${CARGO_HOME:-$HOME/.cargo}/bin" \
+            --strip-components=1 "$name/cargo-deny"
+      - name: Check
+        run: cargo deny check advisories licenses sources

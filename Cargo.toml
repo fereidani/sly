@@ -9,6 +9,7 @@ repository = "https://github.com/fereidani/sly"
 documentation = "https://docs.rs/sly/"
 categories = ["command-line-utilities", "development-tools", "text-processing"]
 keywords = ["llm", "code-review", "security-review", "tokens", "comments"]
+exclude = [".github", "deny.toml"]
 
 [dependencies]
 anyhow = "1"

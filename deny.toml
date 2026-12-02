@@ -1,0 +1,13 @@
+# Dependency policy, checked by `cargo deny check` in CI.
+
+[advisories]
+# Unsound code fails the check anywhere in the tree, not only in direct
+# dependencies.
+unsound = "all"
+
+[licenses]
+allow = ["Apache-2.0", "MIT", "Unicode-3.0", "Unlicense"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
