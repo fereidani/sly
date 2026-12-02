@@ -28,7 +28,7 @@ per run.
 
 sly handles more than 70 languages with a small lexer for each. It needs no
 runtime, no npm and no configuration, and it packs the 1,512 PHP files of
-WordPress in 74 ms.
+WordPress in 57 ms.
 
 ## Example
 
@@ -201,7 +201,7 @@ language, compiled into one native binary.
 | Removes comments with      | A lexer per language, 70+ languages    | `strip-comments` and helpers, 39 extensions |
 | Indentation                | Removed where the grammar allows       | Kept                                        |
 | Keeps every token          | Yes; copies a file unchanged if unsure | No, see [Correctness](#correctness)         |
-| WordPress, 1,512 PHP files | 74 ms, 15 MiB of memory                | 2.22 s, 602 MiB of memory                   |
+| WordPress, 1,512 PHP files | 57 ms, 14 MiB of memory                | 1.97 s, 602 MiB of memory                   |
 
 ### Correctness
 
@@ -249,16 +249,16 @@ example above it keeps the signature of `verify` and drops
 hashed. A security review needs those lines.
 
 hyperfine timed both tools on an 8-vCPU AMD EPYC (Rome) virtual machine. The
-table shows the median of 10 runs for sly and 3 for repomix:
+table shows the median of 30 runs for sly and 6 for repomix:
 
 | Codebase  |   sly | repomix | sly peak memory | repomix peak memory |
 | --------- | ----: | ------: | --------------: | ------------------: |
-| tokio     | 31 ms |  0.97 s |         6.7 MiB |             327 MiB |
-| CPython   | 34 ms |  1.06 s |         9.5 MiB |             359 MiB |
-| Git       | 83 ms |  1.75 s |        12.4 MiB |             515 MiB |
-| WordPress | 74 ms |  2.22 s |        14.6 MiB |             602 MiB |
+| tokio     | 18 ms |  0.81 s |         6.7 MiB |             329 MiB |
+| CPython   | 28 ms |  0.90 s |         9.6 MiB |             372 MiB |
+| Git       | 60 ms |  1.59 s |        13.2 MiB |             507 MiB |
+| WordPress | 57 ms |  1.97 s |        14.2 MiB |             602 MiB |
 
-sly runs 21 to 31 times faster and peaks at 38 to 49 times less memory.
+sly runs 26 to 45 times faster and peaks at 38 to 49 times less memory.
 
 Both tools saw the same files. For CPython that is the standard library as
 Fedora installs it (no test suite, IDLE or Tkinter), without the `venv`
