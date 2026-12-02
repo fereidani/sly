@@ -12,7 +12,7 @@ use memchr::{memchr, memchr2, memmem};
 
 use crate::{
     bytes::leading,
-    cursor::{is_word_byte, is_word_start},
+    cursor::{ByteSet, byte_set, is_word_byte, is_word_start},
 };
 
 /// The comment syntax a target family adds to the common one.
@@ -45,69 +45,156 @@ struct Signs {
     altmacro: bool,
 }
 
-/// x86 register names, as written after `%`.
-const X86_REGISTERS: &[&[u8]] = &[
-    b"rax", b"rbx", b"rcx", b"rdx", b"rsi", b"rdi", b"rsp", b"rbp", b"rip",
-    b"eax", b"ebx", b"ecx", b"edx", b"esi", b"edi", b"esp", b"ebp", b"eip",
-    b"ax", b"bx", b"cx", b"dx", b"si", b"di", b"bp", b"al", b"ah", b"bl",
-    b"bh", b"cl", b"ch", b"dl", b"dh", b"sil", b"dil", b"spl", b"bpl", b"cs",
-    b"ds", b"es", b"fs", b"gs", b"ss",
-];
+/// The longest word in the lists, `.eabi_attribute`.
+const LONGEST: usize = 15;
 
-/// MIPS and LoongArch register names, as written after `$`.
-const DOLLAR_REGISTERS: &[&[u8]] = &[
-    b"zero", b"at", b"v0", b"v1", b"gp", b"sp", b"fp", b"ra", b"k0", b"k1",
-];
+/// x86 register names, as written after `%`, in lower case.
+const fn x86_register(word: &[u8]) -> bool {
+    matches!(
+        word,
+        b"rax"
+            | b"rbx"
+            | b"rcx"
+            | b"rdx"
+            | b"rsi"
+            | b"rdi"
+            | b"rsp"
+            | b"rbp"
+            | b"rip"
+            | b"eax"
+            | b"ebx"
+            | b"ecx"
+            | b"edx"
+            | b"esi"
+            | b"edi"
+            | b"esp"
+            | b"ebp"
+            | b"eip"
+            | b"ax"
+            | b"bx"
+            | b"cx"
+            | b"dx"
+            | b"si"
+            | b"di"
+            | b"bp"
+            | b"al"
+            | b"ah"
+            | b"bl"
+            | b"bh"
+            | b"cl"
+            | b"ch"
+            | b"dl"
+            | b"dh"
+            | b"sil"
+            | b"dil"
+            | b"spl"
+            | b"bpl"
+            | b"cs"
+            | b"ds"
+            | b"es"
+            | b"fs"
+            | b"gs"
+            | b"ss"
+    )
+}
 
-/// Words only the `#` families use.
-const HASH_WORDS: &[&[u8]] = &[
-    b".intel_syntax",
-    b".att_syntax",
-    b".code16",
-    b".code32",
-    b".code64",
-    b".option",
-    b".attribute",
-    b"auipc",
-    b"jalr",
-    b"ecall",
-    b"csrr",
-    b"csrw",
-    b"mflr",
-    b"mtlr",
-    b"mtctr",
-    b"bctr",
-    b"lwz",
-    b"stwu",
-    b"stdu",
-    b"addis",
-];
+/// MIPS and LoongArch register names, as written after `$`, in lower case.
+const fn dollar_register(word: &[u8]) -> bool {
+    matches!(
+        word,
+        b"zero"
+            | b"at"
+            | b"v0"
+            | b"v1"
+            | b"gp"
+            | b"sp"
+            | b"fp"
+            | b"ra"
+            | b"k0"
+            | b"k1"
+    )
+}
 
-/// Words only 32-bit ARM uses.
-const ARM_WORDS: &[&[u8]] = &[
-    b".syntax",
-    b".thumb",
-    b".thumb_func",
-    b".arm",
-    b".fpu",
-    b".eabi_attribute",
-    b"ldmia",
-    b"ldmfd",
-    b"stmdb",
-    b"stmfd",
-    b"stmia",
-    b"movw",
-    b"movt",
-    b"bx",
-    b"blx",
-];
+/// Words only the `#` families use, in lower case.
+const fn hash_word(word: &[u8]) -> bool {
+    matches!(
+        word,
+        b".intel_syntax"
+            | b".att_syntax"
+            | b".code16"
+            | b".code32"
+            | b".code64"
+            | b".option"
+            | b".attribute"
+            | b"auipc"
+            | b"jalr"
+            | b"ecall"
+            | b"csrr"
+            | b"csrw"
+            | b"mflr"
+            | b"mtlr"
+            | b"mtctr"
+            | b"bctr"
+            | b"lwz"
+            | b"stwu"
+            | b"stdu"
+            | b"addis"
+    )
+}
 
-/// Words only AArch64 uses.
-const ARM64_WORDS: &[&[u8]] = &[
-    b"xzr", b"wzr", b"adrp", b"ldp", b"stp", b"ldnp", b"stnp", b"ldxr",
-    b"stxr", b"ldaxr", b"stlxr", b"csel", b"csinc", b"csneg", b"umulh",
-    b"smulh",
-];
+/// Words only 32-bit ARM uses, in lower case.
+const fn arm_word(word: &[u8]) -> bool {
+    matches!(
+        word,
+        b".syntax"
+            | b".thumb"
+            | b".thumb_func"
+            | b".arm"
+            | b".fpu"
+            | b".eabi_attribute"
+            | b"ldmia"
+            | b"ldmfd"
+            | b"stmdb"
+            | b"stmfd"
+            | b"stmia"
+            | b"movw"
+            | b"movt"
+            | b"bx"
+            | b"blx"
+    )
+}
+
+/// Words only AArch64 uses, in lower case.
+const fn arm64_word(word: &[u8]) -> bool {
+    matches!(
+        word,
+        b"xzr"
+            | b"wzr"
+            | b"adrp"
+            | b"ldp"
+            | b"stp"
+            | b"ldnp"
+            | b"stnp"
+            | b"ldxr"
+            | b"stxr"
+            | b"ldaxr"
+            | b"stlxr"
+            | b"csel"
+            | b"csinc"
+            | b"csneg"
+            | b"umulh"
+            | b"smulh"
+    )
+}
+
+/// Bytes that are a token of their own showing no sign, and that start
+/// nothing any view skips.
+const QUIET: ByteSet = byte_set!(|b| !is_word_byte(b)
+    && !matches!(b, b'.' | b'@' | b'#' | b'"' | b'\'' | b'/'));
+
+/// How many views `family` reads the file in: a neutral one and one per
+/// family.
+const VIEWS: usize = 4;
 
 /// Guesses the target family of GNU assembler source; `cpp` means the C
 /// preprocessor removes `//` comments first.
@@ -116,35 +203,32 @@ const ARM64_WORDS: &[&[u8]] = &[
 /// removing them cannot change the guess, and must be the only one with
 /// signs there.
 pub fn family(src: &[u8], cpp: bool) -> Family {
-    let neutral = Signs::read(src, View::new(cpp, None, false));
+    let reader = Reader::new(
+        src,
+        [
+            View::new(cpp, None, false),
+            View::new(cpp, Some(b'#'), false),
+            View::new(cpp, Some(b'@'), false),
+            View::new(cpp, None, true),
+        ],
+    );
+    let [neutral, hash, arm, arm64] = reader.read();
     if neutral.altmacro {
         return Family::Unknown;
     }
+    let only = [
+        (
+            Family::Hash,
+            hash.hash && !hash.arm && !hash.arm64 && !neutral.hash_immediate,
+        ),
+        (
+            Family::Arm,
+            arm.arm && !arm.hash && !arm.arm64 && !neutral.at_after_name,
+        ),
+        (Family::Arm64, arm64.arm64 && !arm64.hash && !arm64.arm),
+    ];
     let mut found = Family::Unknown;
-    for family in [Family::Hash, Family::Arm, Family::Arm64] {
-        let view = match family {
-            Family::Hash => View::new(cpp, Some(b'#'), false),
-            Family::Arm => View::new(cpp, Some(b'@'), false),
-            Family::Arm64 | Family::Unknown => View::new(cpp, None, true),
-        };
-        let signs = Signs::read(src, view);
-        let only = match family {
-            Family::Hash => {
-                signs.hash
-                    && !signs.arm
-                    && !signs.arm64
-                    && !neutral.hash_immediate
-            }
-            Family::Arm => {
-                signs.arm
-                    && !signs.hash
-                    && !signs.arm64
-                    && !neutral.at_after_name
-            }
-            Family::Arm64 | Family::Unknown => {
-                signs.arm64 && !signs.hash && !signs.arm
-            }
-        };
+    for (family, only) in only {
         if only {
             if found != Family::Unknown {
                 return Family::Unknown;
@@ -171,11 +255,181 @@ impl View {
             slashes: slashes || cpp,
         }
     }
+
+    /// Length of the comment at the start of `rest` that this view may see
+    /// and another may not: a `//` comment or one opened by its comment
+    /// character. Zero if none.
+    fn comment_len(self, rest: &[u8]) -> usize {
+        let slashes = self.slashes && rest.starts_with(b"//");
+        if slashes || rest.first().is_some_and(|&b| Some(b) == self.comment) {
+            line_len(rest)
+        } else {
+            0
+        }
+    }
 }
 
-/// True if `word` names something in `list`, ignoring case.
-fn listed(list: &[&[u8]], word: &[u8]) -> bool {
-    list.iter().any(|w| w.eq_ignore_ascii_case(word))
+/// Reads the signs in the code of a file as each view sees it: outside
+/// strings, character constants, lines starting with `#` and the comments
+/// of that view.
+///
+/// Views at the same position walk on as one group, so a token is read
+/// once however many views see it. A group parts where its views disagree
+/// about a comment, and views join again where their walks meet.
+struct Reader<'a> {
+    src: &'a [u8],
+    views: [View; VIEWS],
+    /// Bytes at which some view may see a comment another does not.
+    parting: ByteSet,
+    /// Bytes every view reads as a token of one byte showing no sign.
+    quiet: ByteSet,
+}
+
+impl<'a> Reader<'a> {
+    fn new(src: &'a [u8], views: [View; VIEWS]) -> Self {
+        let mut parting = ByteSet([false; 256]);
+        let mut quiet = QUIET;
+        for view in views {
+            let slash = view.slashes.then_some(b'/');
+            for b in [slash, view.comment].into_iter().flatten() {
+                let at = usize::from(b);
+                if let (Some(part), Some(still)) =
+                    (parting.0.get_mut(at), quiet.0.get_mut(at))
+                {
+                    *part = true;
+                    *still = false;
+                }
+            }
+        }
+        Self {
+            src,
+            views,
+            parting,
+            quiet,
+        }
+    }
+
+    /// Reads the signs each view sees.
+    fn read(&self) -> [Signs; VIEWS] {
+        let len = self.src.len();
+        let mut signs = [Signs::default(); VIEWS];
+        let mut at = [0; VIEWS];
+        // Each round moves every view at the lowest position at least one
+        // byte, so no view takes part in more than `len` rounds.
+        for _ in 0..len.saturating_mul(VIEWS) {
+            let i = at.iter().copied().min().unwrap_or(len);
+            if i >= len {
+                break;
+            }
+            let group = at.map(|pos| pos == i);
+            let limit = at
+                .iter()
+                .copied()
+                .filter(|&pos| pos > i)
+                .min()
+                .unwrap_or(len);
+            let (end, parted, found) = self.walk(i, limit, group);
+            for (((pos, signs), member), view) in
+                at.iter_mut().zip(&mut signs).zip(group).zip(self.views)
+            {
+                if !member {
+                    continue;
+                }
+                signs.merge(found);
+                *pos = end;
+                if parted {
+                    let (step, found) = self.step(view, end);
+                    signs.merge(found);
+                    *pos = end + step;
+                }
+            }
+        }
+        signs
+    }
+
+    /// Walks the views of `group`, which stand at `i`, as one until they
+    /// reach `limit` or disagree about a comment. Returns where they
+    /// stopped, whether they disagree there and the signs they saw.
+    fn walk(
+        &self,
+        i: usize,
+        limit: usize,
+        group: [bool; VIEWS],
+    ) -> (usize, bool, Signs) {
+        let mut signs = Signs::default();
+        let mut pos = i;
+        // Every turn moves at least one byte towards `limit`.
+        for _ in i..limit {
+            let rest = self.src.get(pos..).unwrap_or_default();
+            let Some(&b) = rest.first().filter(|_| pos < limit) else {
+                break;
+            };
+            if self.quiet.contains(b) {
+                pos += 1;
+                continue;
+            }
+            let mut step = self.shared_len(pos, rest);
+            if step == 0 && self.parting.contains(b) {
+                let mut lens = self
+                    .views
+                    .iter()
+                    .zip(group)
+                    .filter(|&(_, member)| member)
+                    .map(|(view, _)| view.comment_len(rest));
+                let first = lens.next().unwrap_or(0);
+                if lens.any(|len| len != first) {
+                    return (pos, true, signs);
+                }
+                step = first;
+            }
+            if step == 0 {
+                step = signs.token(self.src, pos);
+            }
+            debug_assert!(step > 0, "the walk must advance");
+            pos += step;
+        }
+        (pos, false, signs)
+    }
+
+    /// Moves `view` one step from `i`, past what it skips or past the
+    /// token there; returns the length of the step and the signs it saw.
+    fn step(&self, view: View, i: usize) -> (usize, Signs) {
+        let rest = self.src.get(i..).unwrap_or_default();
+        let skip = match self.shared_len(i, rest) {
+            0 => view.comment_len(rest),
+            len => len,
+        };
+        let mut signs = Signs::default();
+        if skip == 0 {
+            return (signs.token(self.src, i), signs);
+        }
+        (skip, signs)
+    }
+
+    /// Length of what every view skips at `i`, the start of `rest`: a line
+    /// starting with `#`, a string, a character constant or a block
+    /// comment. Zero if none.
+    fn shared_len(&self, i: usize, rest: &[u8]) -> usize {
+        let line_start = i == 0 || self.src.get(i - 1) == Some(&b'\n');
+        match rest.first() {
+            Some(b'#') if line_start => line_len(rest),
+            Some(b'"') => 1 + quoted_len(rest.get(1..).unwrap_or_default()),
+            Some(b'\'') => 2 + usize::from(rest.get(2) == Some(&b'\'')),
+            Some(b'/') if rest.get(1) == Some(&b'*') => {
+                memmem::find(rest, b"*/").map_or(rest.len(), |n| n + 2)
+            }
+            _ => 0,
+        }
+    }
+}
+
+/// `word` in lower case, or `None` if it is longer than every listed word.
+fn lowercase<'b>(word: &[u8], buf: &'b mut [u8; LONGEST]) -> Option<&'b [u8]> {
+    let lower = buf.get_mut(..word.len())?;
+    for (slot, &b) in lower.iter_mut().zip(word) {
+        *slot = b.to_ascii_lowercase();
+    }
+    Some(lower)
 }
 
 /// True if `word` is `prefix` followed by a decimal number up to `max`.
@@ -197,39 +451,6 @@ fn numbered(word: &[u8], prefix: u8, max: u32) -> bool {
 }
 
 impl Signs {
-    /// Reads the signs in the code of `src`, outside strings, character
-    /// constants, lines starting with `#` and the comments `view` sees.
-    fn read(src: &[u8], view: View) -> Self {
-        let mut signs = Self::default();
-        let mut i = 0;
-        for _ in 0..src.len() {
-            let Some(&b) = src.get(i) else {
-                break;
-            };
-            let rest = src.get(i..).unwrap_or_default();
-            let line_start = i == 0 || src.get(i - 1) == Some(&b'\n');
-            let skip = match b {
-                b'#' if line_start => line_len(rest),
-                b'"' => 1 + quoted_len(rest.get(1..).unwrap_or_default()),
-                b'\'' => 2 + usize::from(rest.get(2) == Some(&b'\'')),
-                b'/' if rest.get(1) == Some(&b'*') => {
-                    memmem::find(rest, b"*/").map_or(rest.len(), |n| n + 2)
-                }
-                b'/' if view.slashes && rest.get(1) == Some(&b'/') => {
-                    line_len(rest)
-                }
-                b if Some(b) == view.comment => line_len(rest),
-                _ => 0,
-            };
-            if skip > 0 {
-                i += skip;
-                continue;
-            }
-            i += signs.token(src, i);
-        }
-        signs
-    }
-
     /// Notes the token at `i` and returns its length.
     fn token(&mut self, src: &[u8], i: usize) -> usize {
         let before = i.checked_sub(1).and_then(|j| src.get(j)).copied();
@@ -258,30 +479,52 @@ impl Signs {
         }
     }
 
+    /// Adds the signs of `other`.
+    const fn merge(&mut self, other: Self) {
+        self.hash |= other.hash;
+        self.arm |= other.arm;
+        self.arm64 |= other.arm64;
+        self.at_after_name |= other.at_after_name;
+        self.hash_immediate |= other.hash_immediate;
+        self.altmacro |= other.altmacro;
+    }
+
     /// Records what `word`, which follows `before`, says about the target.
+    /// A sign already seen is not looked for again.
     fn note(&mut self, word: &[u8], before: Option<u8>) {
+        let settled = match before {
+            Some(b'%' | b'$') => self.hash,
+            _ => self.hash && self.arm && self.arm64 && self.altmacro,
+        };
+        if settled {
+            return;
+        }
+        let mut buf = [0; LONGEST];
+        let lower = lowercase(word, &mut buf).unwrap_or_default();
         match before {
             Some(b'%') => {
-                self.hash |= listed(X86_REGISTERS, word)
+                self.hash = x86_register(lower)
                     || numbered(word, b'r', 31)
                     || word.get(..3).is_some_and(|head| {
                         word.len() > 3
-                            && listed(&[b"xmm", b"ymm", b"zmm"], head)
+                            && [b"xmm", b"ymm", b"zmm"]
+                                .iter()
+                                .any(|name| head.eq_ignore_ascii_case(*name))
                     });
             }
             Some(b'$') => {
-                self.hash |= listed(DOLLAR_REGISTERS, word)
+                self.hash = dollar_register(lower)
                     || numbered(word, b'a', 7)
                     || numbered(word, b't', 9)
                     || numbered(word, b's', 8)
                     || numbered(word, b'r', 31);
             }
             _ => {
-                self.hash |= listed(HASH_WORDS, word);
-                self.arm |= listed(ARM_WORDS, word);
-                self.arm64 |=
-                    listed(ARM64_WORDS, word) || numbered(word, b'w', 30);
-                self.altmacro |= word.eq_ignore_ascii_case(b".altmacro");
+                self.hash = self.hash || hash_word(lower);
+                self.arm = self.arm || arm_word(lower);
+                self.arm64 =
+                    self.arm64 || arm64_word(lower) || numbered(word, b'w', 30);
+                self.altmacro = self.altmacro || lower == b".altmacro";
             }
         }
     }
