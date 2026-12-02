@@ -902,8 +902,11 @@ impl Lang {
     /// Looks up the default language for a file extension without the dot.
     #[must_use]
     pub fn from_extension(ext: &str) -> Option<Self> {
-        lookup(EXTENSIONS, ext)
-            .or_else(|| lookup(EXTENSIONS, &ext.to_ascii_lowercase()))
+        lookup(EXTENSIONS, ext).or_else(|| {
+            ext.bytes()
+                .any(|b| b.is_ascii_uppercase())
+                .then(|| lookup(EXTENSIONS, &ext.to_ascii_lowercase()))?
+        })
     }
 
     /// Looks up the default language for a file known by its whole name,
@@ -946,12 +949,14 @@ pub fn extension(path: &Path) -> Option<&str> {
 /// the last suffix is a known extension or marks another kind of file.
 fn dockerfile_variant(name: &str) -> Option<Lang> {
     let (stem, suffix) = name.split_once('.')?;
+    if !matches!(stem, "Dockerfile" | "Containerfile") {
+        return None;
+    }
     let last = suffix.rsplit('.').next().unwrap_or(suffix);
     let other = last.is_empty()
         || Lang::from_extension(last).is_some()
         || NOT_DOCKERFILE.iter().any(|s| s.eq_ignore_ascii_case(last));
-    (matches!(stem, "Dockerfile" | "Containerfile") && !other)
-        .then_some(Lang::Dockerfile)
+    (!other).then_some(Lang::Dockerfile)
 }
 
 fn lookup(table: &[(&str, Lang)], key: &str) -> Option<Lang> {
