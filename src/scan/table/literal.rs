@@ -2,7 +2,7 @@
 //! as Kotlin `"${f("x")}"`, are followed with an explicit stack so that
 //! quotes inside the code do not end the string.
 
-use memchr::memmem;
+use memchr::{memchr, memmem};
 
 use super::{
     CopyState, Escape, Found, Interp, Scanner, Str, Table, css, first_line,
@@ -155,14 +155,7 @@ impl Scanner<'_, '_, '_, '_> {
             Some(b'u' | b'U' | b'\\') if t.css => css::form(rest, prev),
             Some(b'\\') if t.unicode_escapes => quote_in_code(rest),
             Some(&b) if t.char_prefix == Some(b) && !after_word => {
-                let width = match rest.get(1) {
-                    Some(b'\\') => {
-                        2 + rest.get(2).map_or(0, |&c| utf8_width(c))
-                    }
-                    Some(&c) => 1 + utf8_width(c),
-                    None => 1,
-                };
-                return Ok(Some(width.min(rest.len())));
+                return Ok(Some(char_len(rest)));
             }
             _ => return Ok(None),
         };
@@ -176,7 +169,8 @@ impl Scanner<'_, '_, '_, '_> {
 
     /// Scans string form `i`, which is `rule`, from its opening and
     /// returns where it ends. A single-line string without its closing
-    /// quote ends at the line.
+    /// quote ends at the line, unless code embedded in it ran past the
+    /// line, which leaves its end unknown.
     fn string(&self, i: usize, rule: &Str) -> Result<usize, Anomaly> {
         let mut cur = self.cur;
         if rule.counted {
@@ -184,7 +178,13 @@ impl Scanner<'_, '_, '_, '_> {
         }
         cur.bump(rule.open.len());
         let closed = skip_frames(&mut cur, self.table, Frame::Text(i))?;
-        if !closed && rule.multiline {
+        let spans_lines = || {
+            self.cur
+                .slice(self.cur.pos(), cur.pos())
+                .iter()
+                .any(|&b| b == b'\n' || b == b'\r')
+        };
+        if !closed && (rule.multiline || spans_lines()) {
             return Err(Anomaly::UnterminatedLiteral);
         }
         Ok(cur.pos())
@@ -444,6 +444,7 @@ fn sigil_body(
         open: b"#{",
         bracket: b'{',
         close: b'}',
+        format: false,
     };
     for _ in 0..=cur.remaining() {
         let rest = cur.rest();
@@ -834,6 +835,24 @@ fn code(cur: &mut Cursor<'_>, t: &Table, interp: Interp, depth: u32) -> Step {
         cur.bump(1);
         return Step::Pop;
     }
+    if interp.format && b == b':' && depth == 0 {
+        let Some(n) = memchr(interp.close, rest) else {
+            cur.bump(rest.len());
+            return Step::Open;
+        };
+        cur.bump(n + 1);
+        return Step::Pop;
+    }
+    match super::skip_comment(cur, t) {
+        Ok(Some(true)) => return Step::Stay,
+        Ok(Some(false)) => return Step::Open,
+        Ok(None) => {}
+        Err(_) => return Step::Ambiguous,
+    }
+    if t.char_prefix == Some(b) && !prev.is_some_and(is_word_byte) {
+        cur.bump(char_len(rest));
+        return Step::Stay;
+    }
     if let Some((i, s)) = t
         .strings
         .iter()
@@ -844,13 +863,34 @@ fn code(cur: &mut Cursor<'_>, t: &Table, interp: Interp, depth: u32) -> Step {
         return Step::Push(Frame::Text(i));
     }
     cur.bump(1);
-    if b == interp.close {
+    // A format string starts only outside every kind of bracket.
+    let (opener, closer) = if interp.format {
+        (
+            matches!(b, b'(' | b'[' | b'{'),
+            matches!(b, b')' | b']' | b'}'),
+        )
+    } else {
+        (b == interp.bracket, b == interp.close)
+    };
+    if closer {
         Step::Depth(depth.saturating_sub(1))
-    } else if b == interp.bracket {
+    } else if opener {
         Step::Depth(depth.saturating_add(1))
     } else {
         Step::Stay
     }
+}
+
+/// Length of the character literal that a prefix such as Elixir `?`
+/// starts at `rest`: the prefix, then a character or a backslash and the
+/// character it escapes.
+fn char_len(rest: &[u8]) -> usize {
+    let width = match rest.get(1) {
+        Some(b'\\') => 2 + rest.get(2).map_or(0, |&c| utf8_width(c)),
+        Some(&c) => 1 + utf8_width(c),
+        None => 1,
+    };
+    width.min(rest.len())
 }
 
 /// The `COPY` state after `word`, in any case; `at_start` if the word

@@ -110,6 +110,7 @@ const fn hole(open: &'static [u8], bracket: u8, close: u8) -> Interp {
         open,
         bracket,
         close,
+        format: false,
     }
 }
 
@@ -170,7 +171,11 @@ pub const JAVA: Table = Table {
     ..C_STYLE
 };
 
-const CS_HOLE: &[Interp] = &[hole(b"{", b'{', b'}')];
+/// A C# hole, which a format string after a `:` may end.
+const CS_HOLE: &[Interp] = &[Interp {
+    format: true,
+    ..hole(b"{", b'{', b'}')
+}];
 
 pub const CSHARP: Table = Table {
     strings: &[

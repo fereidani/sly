@@ -7,10 +7,10 @@ use sly::{Anomaly, Lang, Options, Outcome};
 
 #[test]
 fn scss_drops_line_comments_but_not_in_custom_properties() {
-    let src = "/// doc\n.a { // c\n  --u: http://x // y;\n  b: url(http://a/b) \"s#{$x // z}\" ;\n  .b/**/.c { d: e } }\n";
+    let src = "/// doc\n.a { // c\n  --u: http://x // y;\n  b: url(http://a/b) \"s // z#{$x}\" ;\n  .b/**/.c { d: e } }\n";
     assert_eq!(
         squeeze(Lang::Scss, src),
-        ".a {\n--u: http://x // y;\nb: url(http://a/b) \"s#{$x // z}\" ;\n.b .c { d: e } }\n"
+        ".a {\n--u: http://x // y;\nb: url(http://a/b) \"s // z#{$x}\" ;\n.b .c { d: e } }\n"
     );
     assert!(squeeze_with(Lang::Scss, src, DOCS).starts_with("/// doc\n"));
 }
@@ -166,4 +166,13 @@ fn component_scripts_keep_html_comment_markers() {
         "<script>\nlet c = a <!--b\n</script>\n"
     );
     assert_eq!(squeeze(Lang::Svelte, src), src);
+}
+
+#[test]
+fn scss_interpolation_reads_comments() {
+    let src = "a { b: \"s#{$x /* } \" */}\"; c: \"t#{$y // z\n}\"; } // d\n";
+    assert_eq!(
+        squeeze(Lang::Scss, src),
+        "a { b: \"s#{$x /* } \" */}\"; c: \"t#{$y // z\n}\"; }\n"
+    );
 }

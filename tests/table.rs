@@ -668,3 +668,54 @@ fn sql_copy_statement_may_span_lines_and_end_with_a_comment() {
         "COPY t FROM 'stdin';\nSELECT 1;\n"
     );
 }
+
+#[test]
+fn comments_in_embedded_code_hold_closers_and_quotes() {
+    // A comment in embedded code belongs to the code, so a closer or a
+    // quote in it neither ends the code nor opens a string.
+    let src = "val a = \"${x /* } \" // */}\" // c\nval b = \"${x /* \" */}\" // c\nval c = 1 // d\n";
+    assert_eq!(
+        squeeze(Lang::Kotlin, src),
+        "val a = \"${x /* } \" // */}\"\nval b = \"${x /* \" */}\"\nval c = 1\n"
+    );
+    let src = "let a = \"\\(x /* ) \" */)\" // c\nlet b = 1 // d\n";
+    assert_eq!(
+        squeeze(Lang::Swift, src),
+        "let a = \"\\(x /* ) \" */)\"\nlet b = 1\n"
+    );
+    let src = "a = \"${x /* \" */}\" # c\nb = 1 # d\n";
+    assert_eq!(squeeze(Lang::Hcl, src), "a = \"${x /* \" */}\"\nb = 1\n");
+}
+
+#[test]
+fn csharp_holes_read_comments_but_not_format_strings() {
+    let src = "var a = $\"{x /* \" */}\"; // c\nvar b = $\"{d:dd//MM}\"; // c\nvar c = $\"{(p ? q : r)}\"; // c\n";
+    assert_eq!(
+        squeeze(Lang::CSharp, src),
+        "var a = $\"{x /* \" */}\";\nvar b = $\"{d:dd//MM}\";\nvar c = $\"{(p ? q : r)}\";\n"
+    );
+}
+
+#[test]
+fn elixir_character_literals_in_interpolation() {
+    let src = "a = \"#{?#} x\" # c\nb = \"#{?\"}\" # c\n";
+    assert_eq!(
+        squeeze(Lang::Elixir, src),
+        "a = \"#{?#} x\"\nb = \"#{?\"}\"\n"
+    );
+}
+
+#[test]
+fn string_whose_code_runs_past_its_line_is_refused() {
+    // Embedded code that never closes would make the rest of the file
+    // part of a single-line string.
+    let src = "val a = \"${x\nval b = 1 // c\n";
+    let (outcome, _) = attempt(Lang::Kotlin, src, Options::default());
+    assert!(matches!(
+        outcome,
+        Outcome::Verbatim {
+            anomaly: Anomaly::UnterminatedLiteral,
+            ..
+        }
+    ));
+}

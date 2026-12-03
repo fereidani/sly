@@ -65,13 +65,17 @@ pub enum Escape {
     Both,
 }
 
-/// Code embedded in a string, such as `${x}` or `\(x)`.
+/// Code embedded in a string, such as `${x}` or `\(x)`. Comments in the
+/// code read as they do anywhere else in it.
 #[derive(Clone, Copy, Debug)]
 pub struct Interp {
     pub open: &'static [u8],
     /// Bracket counted inside the code, and the byte that closes it.
     pub bracket: u8,
     pub close: u8,
+    /// C#: a `:` outside brackets starts a format string, text up to the
+    /// closer, as in `{d:dd//MM}`.
+    pub format: bool,
 }
 
 /// A string or character literal form.
@@ -581,26 +585,7 @@ impl Scanner<'_, '_, '_, '_> {
         self.run.flush(&self.cur, self.emit);
         let start = self.cur.pos();
         self.cur.bump(block.open.len());
-        let closed = if block.nesting == Nesting::Nested {
-            skip_nested(&mut self.cur, block.open, block.close)
-        } else {
-            let rest = self.cur.rest();
-            let Some(i) = memmem::find(rest, block.close) else {
-                return Err(Anomaly::UnterminatedComment);
-            };
-            // An opener may share its first byte with the closer, as the
-            // `/*` in `/*/` does, and a nesting dialect reads it first.
-            let overlap = block.open.len().saturating_sub(1);
-            let body = rest.get(..i + overlap).unwrap_or(rest);
-            if block.nesting == Nesting::Ambiguous
-                && memmem::find(body, block.open).is_some()
-            {
-                return Err(Anomaly::AmbiguousComment);
-            }
-            self.cur.bump(i + block.close.len());
-            true
-        };
-        if !closed {
+        if !skip_block(&mut self.cur, block)? {
             return Err(Anomaly::UnterminatedComment);
         }
         let text = self.cur.since(start);
@@ -746,6 +731,52 @@ fn char_before(bytes: &[u8]) -> Option<char> {
     let tail = bytes.iter().rev().take(4).position(|&b| b & 0xC0 != 0x80)?;
     let start = bytes.len().checked_sub(tail + 1)?;
     char_at(bytes.get(start..)?)
+}
+
+/// Skips the comment that starts at the cursor, if one does, for code
+/// embedded in a literal, which keeps it. Returns whether the comment
+/// closes, or None if none starts here.
+fn skip_comment(
+    cur: &mut Cursor<'_>,
+    t: &Table,
+) -> Result<Option<bool>, Anomaly> {
+    let rest = cur.rest();
+    if let Some(block) = t.block.iter().find(|b| rest.starts_with(b.open)) {
+        cur.bump(block.open.len());
+        return skip_block(cur, *block).map(Some);
+    }
+    let before = cur.slice(0, cur.pos());
+    for line in t.line {
+        if line_starts(line, rest, before)? {
+            cur.set(cur.line_end(true));
+            return Ok(Some(true));
+        }
+    }
+    Ok(None)
+}
+
+/// Skips the rest of a block comment whose opener is consumed. Returns
+/// false if it never closes, and fails if the dialects disagree on
+/// where it ends.
+fn skip_block(cur: &mut Cursor<'_>, block: Block) -> Result<bool, Anomaly> {
+    if block.nesting == Nesting::Nested {
+        return Ok(skip_nested(cur, block.open, block.close));
+    }
+    let rest = cur.rest();
+    let Some(i) = memmem::find(rest, block.close) else {
+        return Ok(false);
+    };
+    // An opener may share its first byte with the closer, as the `/*` in
+    // `/*/` does, and a nesting dialect reads it first.
+    let overlap = block.open.len().saturating_sub(1);
+    let body = rest.get(..i + overlap).unwrap_or(rest);
+    if block.nesting == Nesting::Ambiguous
+        && memmem::find(body, block.open).is_some()
+    {
+        return Err(Anomaly::AmbiguousComment);
+    }
+    cur.bump(i + block.close.len());
+    Ok(true)
 }
 
 /// Skips a nesting comment whose first `open` is consumed.
