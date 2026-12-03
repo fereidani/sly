@@ -715,6 +715,15 @@ fn swift_raw_strings_follow_escapes_and_interpolation() {
 }
 
 #[test]
+fn scala_xml_code_skips_comments() {
+    let src = "val x = <a>{ /* } </a> */ y }</a> // c\nval z = 1\n";
+    assert_eq!(
+        squeeze_with(Lang::Scala, src, TIGHT),
+        "val x= <a>{ /* } </a> */ y }</a>\nval z=1\n"
+    );
+}
+
+#[test]
 fn string_whose_code_runs_past_its_line_is_refused() {
     // Embedded code that never closes would make the rest of the file
     // part of a single-line string.

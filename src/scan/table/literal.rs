@@ -149,7 +149,7 @@ impl Scanner<'_, '_, '_, '_> {
             Some(b'$') if t.dollar_quote && !after_word => dollar_quote(rest),
             Some(b'[') if t.bracket_names => bracket_name(rest),
             Some(b'<') if t.xml && super::xml::may_follow(prev) => {
-                return Ok(super::xml::literal(rest));
+                return Ok(super::xml::literal(rest, t));
             }
             Some(b'/') if t.regex && !self.operand => regex(rest),
             Some(b'u' | b'U' | b'\\') if t.css => css::form(rest, prev),
