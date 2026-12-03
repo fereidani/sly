@@ -2,8 +2,8 @@
 
 mod common;
 
-use common::squeeze;
-use sly::Lang;
+use common::{squeeze, squeeze_with};
+use sly::{Lang, Options};
 
 fn yaml(src: &str) -> String {
     squeeze(Lang::Yaml, src)
@@ -174,4 +174,14 @@ fn colon_needs_a_blank_before_a_quoted_value() {
     assert_eq!(yaml(src), src);
     let src = "{\"a\":'b # c'} # d\n";
     assert_eq!(yaml(src), "{\"a\":'b # c'}\n");
+}
+
+#[test]
+fn line_numbers_count_blank_lines_after_comments() {
+    let numbered = Options {
+        line_numbers: true,
+        ..Options::default()
+    };
+    let src = "# c\n\na: 1\n# d\n\n\nb: 2\n";
+    assert_eq!(squeeze_with(Lang::Yaml, src, numbered), "3|a: 1\n7|b: 2\n");
 }

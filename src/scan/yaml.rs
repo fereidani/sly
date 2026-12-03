@@ -124,7 +124,9 @@ impl Yaml<'_, '_, '_> {
             }
             Some(b'\n' | b'\r') => {
                 self.cur.eat_line_break(true);
-                if !self.after_comment {
+                if self.after_comment {
+                    self.emit.skip_line();
+                } else {
                     self.emit.literal(b"\n");
                 }
                 self.line_begin = true;
