@@ -78,14 +78,15 @@ impl Selection {
     ///
     /// # Errors
     ///
-    /// Fails if a named path cannot be read, if standard input is used
-    /// without a language, if an explicit file has no known language, or
-    /// if an exclude glob is invalid.
+    /// Fails if a named path cannot be read or is the output file, if
+    /// standard input is used without a language, if an explicit file has
+    /// no known language, or if an exclude glob is invalid.
     pub fn collect(
         &self,
         entries: &mut Vec<Entry>,
         warnings: &mut Vec<String>,
     ) -> Result<()> {
+        let output = self.output();
         for path in &self.paths {
             if path.as_os_str() == "-" {
                 let lang =
@@ -104,7 +105,7 @@ impl Selection {
                 self.walk(path, entries, warnings)?;
                 continue;
             }
-            if self.is_output(path) {
+            if output.is_some_and(|out| is_output(path, file_id(&meta), out)) {
                 bail!("{} is also the output file", path.display());
             }
             let lang = self.lang.or_else(|| self.lang_of(path)).with_context(
@@ -121,8 +122,19 @@ impl Selection {
         entries.dedup_by(|a, b| a.display == b.display);
         let mut ids = Vec::new();
         measure(entries, &mut ids);
-        drop_aliases(entries, &mut ids);
+        let mut gone = vec![false; entries.len()];
+        if let Some(out) = output {
+            mark_output(entries, &ids, out, &mut gone)?;
+        }
+        drop_aliases(entries, &mut ids, gone);
         Ok(())
+    }
+
+    /// Identity and canonical path of the output file, if it exists.
+    fn output(&self) -> Option<(FileId, &Path)> {
+        let skip = self.skip.as_deref()?;
+        let meta = fs::metadata(skip).ok()?;
+        Some((file_id(&meta), skip))
     }
 
     fn walk(
@@ -159,7 +171,6 @@ impl Selection {
             let path = dirent.path();
             if !dirent.file_type().is_some_and(|t| t.is_file())
                 || !self.wanted(path)
-                || self.is_output(path)
             {
                 continue;
             }
@@ -197,14 +208,14 @@ impl Selection {
                 self.exts.iter().any(|want| want.eq_ignore_ascii_case(ext))
             })
     }
+}
 
-    fn is_output(&self, path: &Path) -> bool {
-        let Some(skip) = &self.skip else {
-            return false;
-        };
-        skip.file_name() == path.file_name()
-            && fs::canonicalize(path).is_ok_and(|p| &p == skip)
-    }
+/// True if `path`, a file with identity `id`, is the output file `out`
+/// under any name, such as a symbolic or hard link to it.
+fn is_output(path: &Path, id: FileId, out: (FileId, &Path)) -> bool {
+    let (out_id, canonical) = out;
+    id == out_id
+        && (cfg!(unix) || fs::canonicalize(path).is_ok_and(|p| p == canonical))
 }
 
 /// Fewest entries per thread worth a thread of its own while measuring.
@@ -250,17 +261,54 @@ fn measure_part(
     }
 }
 
-/// Removes files already listed under another path, such as `sub/../a.c`
-/// next to `a.c`, keeping the first in display order. `entries` must be
-/// sorted by display path, and `ids` holds the identity of each file with
-/// its index there.
+/// Marks in `gone` the output file `out` where a walk met it, since it is
+/// truncated before any input is read. `ids` holds the identity of each
+/// entry with its index.
+///
+/// # Errors
+///
+/// Fails if an entry reaches the output file under another name, such as
+/// a hard link, since the output would replace that input.
+fn mark_output(
+    entries: &[Entry],
+    ids: &[(FileId, usize)],
+    out: (FileId, &Path),
+    gone: &mut [bool],
+) -> Result<()> {
+    let (out_id, canonical) = out;
+    for &(_, i) in ids.iter().filter(|&&(id, _)| id == out_id) {
+        let Some(Entry {
+            source: Source::File(path),
+            ..
+        }) = entries.get(i)
+        else {
+            continue;
+        };
+        if fs::canonicalize(path).is_ok_and(|p| p == canonical) {
+            if let Some(slot) = gone.get_mut(i) {
+                *slot = true;
+            }
+        } else if cfg!(unix) {
+            bail!("{} is also the output file", path.display());
+        }
+    }
+    Ok(())
+}
+
+/// Removes the entries flagged in `gone` and files already listed under
+/// another path, such as `sub/../a.c` next to `a.c`, keeping the first in
+/// display order. `entries` must be sorted by display path, and `ids`
+/// holds the identity of each file with its index there.
 ///
 /// Two paths can only resolve to the same canonical path if they name the
 /// same file, so only entries that share a file identity are resolved,
 /// which is far cheaper than resolving every path.
-fn drop_aliases(entries: &mut Vec<Entry>, ids: &mut [(FileId, usize)]) {
+fn drop_aliases(
+    entries: &mut Vec<Entry>,
+    ids: &mut [(FileId, usize)],
+    mut alias: Vec<bool>,
+) {
     ids.sort_unstable();
-    let mut alias = vec![false; entries.len()];
     let mut keys: Vec<(PathBuf, usize)> = Vec::new();
     for group in ids.chunk_by(|a, b| a.0 == b.0).filter(|g| g.len() > 1) {
         keys.clear();

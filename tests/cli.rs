@@ -239,3 +239,23 @@ fn files_known_by_name_need_no_extension() {
     let out = stdout(&sly(&dir, &[], None));
     assert_eq!(out, "==> Rakefile <==\ntask :a\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn output_reached_through_a_link_is_refused_unharmed() {
+    let dir = sandbox("output-links");
+    write(&dir, "a.rs", "fn a() {}\n");
+    std::os::unix::fs::symlink(dir.join("a.rs"), dir.join("s.rs")).unwrap();
+    fs::hard_link(dir.join("a.rs"), dir.join("h.rs")).unwrap();
+    for args in [
+        ["s.rs", "-o", "a.rs"],
+        ["a.rs", "-o", "h.rs"],
+        [".", "-o", "h.rs"],
+    ] {
+        let out = sly(&dir, &args, None);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("output file"));
+        let text = fs::read_to_string(dir.join("a.rs")).unwrap();
+        assert_eq!(text, "fn a() {}\n", "{args:?}");
+    }
+}
