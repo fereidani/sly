@@ -15,10 +15,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use memchr::{memchr, memchr_iter};
+use memchr::{memchr, memchr_iter, memrchr};
 
 use crate::{
-    bytes::contains,
+    bytes::{is_blank, trim_start},
     compress::{Options, Outcome, compress},
     discover::{Entry, Selection, Source},
     frame::Format,
@@ -470,13 +470,49 @@ fn is_generated(name: &str, src: &[u8]) -> bool {
     // The first 20 lines; no marker spans a line break.
     let end = memchr_iter(b'\n', head).nth(19).unwrap_or(head.len());
     let head = head.get(..end).unwrap_or(head);
-    contains(head, b"@generated")
-        || head.split(|&b| b == b'\n').any(|line| {
-            contains(line, b"DO NOT EDIT")
+    head.split(|&b| b == b'\n').any(|line| {
+        marks(line, b"@generated")
+            || (marks(line, b"DO NOT EDIT")
                 && line
                     .windows(9)
-                    .any(|w| w.eq_ignore_ascii_case(b"generated"))
-        })
+                    .any(|w| w.eq_ignore_ascii_case(b"generated")))
+    })
+}
+
+/// How comment lines start in the languages sly reads.
+const COMMENT_STARTS: [&[u8]; 10] = [
+    b"//", b"/*", b"*", b"#", b"--", b";", b"%", b"<!--", b"{-", b"(*",
+];
+
+/// True if `line` holds `marker` other than in a string that only names
+/// it: one holding just the marker, as a constant does, or one starting
+/// like a comment, as the header that a generator writes out does.
+fn marks(line: &[u8], marker: &[u8]) -> bool {
+    let Some(&first) = marker.first() else {
+        return false;
+    };
+    memchr_iter(first, line).any(|at| {
+        let names = |text: &[u8]| {
+            let text = trim_start(text, is_blank);
+            text == marker || COMMENT_STARTS.iter().any(|c| text.starts_with(c))
+        };
+        line.get(at..).is_some_and(|rest| rest.starts_with(marker))
+            && !string_at(line, at).is_some_and(names)
+    })
+}
+
+/// The text of the string that byte `at` of `line` is in, if an odd
+/// number of double quotes or of backquotes come before it.
+fn string_at(line: &[u8], at: usize) -> Option<&[u8]> {
+    let before = line.get(..at)?;
+    let (open, quote) = b"\"`"
+        .iter()
+        .copied()
+        .filter(|&q| !memchr_iter(q, before).count().is_multiple_of(2))
+        .filter_map(|q| memrchr(q, before).map(|i| (i, q)))
+        .max()?;
+    let body = line.get(open + 1..)?;
+    body.get(..memchr(quote, body).unwrap_or(body.len()))
 }
 
 /// Where the combined output goes.
