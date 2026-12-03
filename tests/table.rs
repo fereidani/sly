@@ -706,6 +706,15 @@ fn elixir_character_literals_in_interpolation() {
 }
 
 #[test]
+fn swift_raw_strings_follow_escapes_and_interpolation() {
+    let src = "let a = #\"x\\#\"# // y\"# // c\nlet b = #\"p \\#(\"#\") q // r\"# // c\nlet c = ##\"s \\#\"# t\"## // c\n";
+    assert_eq!(
+        squeeze(Lang::Swift, src),
+        "let a = #\"x\\#\"# // y\"#\nlet b = #\"p \\#(\"#\") q // r\"#\nlet c = ##\"s \\#\"# t\"##\n"
+    );
+}
+
+#[test]
 fn string_whose_code_runs_past_its_line_is_refused() {
     // Embedded code that never closes would make the rest of the file
     // part of a single-line string.

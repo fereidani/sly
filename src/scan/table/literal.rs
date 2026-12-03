@@ -2,13 +2,13 @@
 //! as Kotlin `"${f("x")}"`, are followed with an explicit stack so that
 //! quotes inside the code do not end the string.
 
-use memchr::{memchr, memmem};
+use memchr::{memchr, memchr2, memmem};
 
 use super::{
     CopyState, Escape, Found, Interp, Scanner, Str, Table, css, first_line,
 };
 use crate::{
-    bytes::{is_blank, leading, run_len, trim_end},
+    bytes::{is_blank, leading, run_len, trailing, trim_end},
     cursor::{
         Closing, Cursor, Indent, closing_bracket, heredoc_end, is_word_byte,
         utf8_width,
@@ -139,7 +139,7 @@ impl Scanner<'_, '_, '_, '_> {
         let t = self.table;
         let after_word = prev.is_some_and(is_word_byte);
         let found = match rest.first() {
-            Some(b'#') if t.raw_hash => raw_hash(rest),
+            Some(b'#') if t.raw_hash => raw_hash(rest, t)?,
             Some(b'r' | b'R') if t.r_raw && !after_word => r_raw(rest),
             Some(b'~') if t.sigils => sigil(rest, t)?,
             Some(b'~') if t.erlang_sigils => erlang_sigil(rest),
@@ -241,7 +241,7 @@ pub(super) fn long_bracket(cur: &mut Cursor<'_>) -> Option<bool> {
 }
 
 /// Swift `#"..."#`, `##"""..."""##` and `#/.../#`.
-fn raw_hash(rest: &[u8]) -> Found {
+fn raw_hash(rest: &[u8], t: &Table) -> Result<Found, Anomaly> {
     let hashes = leading(rest, |b| b == b'#');
     let body = rest.get(hashes..).unwrap_or_default();
     let quote: &[u8] = if body.starts_with(b"\"\"\"") {
@@ -251,17 +251,75 @@ fn raw_hash(rest: &[u8]) -> Found {
     } else if body.starts_with(b"/") && !body.starts_with(b"//") {
         b"/"
     } else {
-        return Found::No;
+        return Ok(Found::No);
     };
     let mut closing = [b'#'; MAX_QUOTES + 3];
     let Some(head) = closing.get_mut(..quote.len()) else {
-        return Found::No;
+        return Ok(Found::No);
     };
     head.copy_from_slice(quote);
     let Some(close) = closing.get(..quote.len() + hashes) else {
-        return Found::Open;
+        return Ok(Found::Open);
     };
-    close_after(rest, hashes + quote.len(), close)
+    let from = hashes + quote.len();
+    if quote == b"/" {
+        return Ok(close_after(rest, from, close));
+    }
+    raw_string(rest, from, close, t)
+}
+
+/// The Swift raw string of `rest` whose body starts at `from` and ends at
+/// `close`, a quote and the opening run of `#`. A backslash with that
+/// run escapes the next character, and `\#(` opens code, whose strings
+/// may hold the closer.
+fn raw_string(
+    rest: &[u8],
+    from: usize,
+    close: &[u8],
+    t: &Table,
+) -> Result<Found, Anomaly> {
+    const HOLE: Interp = Interp {
+        open: b"\\(",
+        bracket: b'(',
+        close: b')',
+        format: false,
+    };
+    let hashes = trailing(close, |b| b == b'#');
+    let mut cur = Cursor::new(rest);
+    cur.set(from);
+    for _ in 0..=rest.len() {
+        let Some(n) = memchr2(b'\\', b'"', cur.rest()) else {
+            return Ok(Found::Open);
+        };
+        cur.bump(n);
+        if cur.at(close) {
+            return Ok(Found::Len(cur.pos() + close.len()));
+        }
+        let escape = cur.peek() == Some(b'\\')
+            && cur
+                .rest()
+                .get(1..=hashes)
+                .is_some_and(|run| run.iter().all(|&b| b == b'#'));
+        if !escape {
+            cur.bump(1);
+            continue;
+        }
+        cur.bump(1 + hashes);
+        if cur.peek() != Some(b'(') {
+            // The escaped character; a `u{...}` holds no quote.
+            cur.bump(1);
+            continue;
+        }
+        cur.bump(1);
+        let code = Frame::Code {
+            interp: HOLE,
+            depth: 0,
+        };
+        if !skip_frames(&mut cur, t, code)? {
+            return Ok(Found::Open);
+        }
+    }
+    Ok(Found::Open)
 }
 
 /// The literal of `rest` whose body starts at `from` and runs through the
