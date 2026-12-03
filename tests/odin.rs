@@ -64,3 +64,12 @@ fn a_lone_carriage_return_is_refused() {
 fn extension_selects_odin() {
     assert_eq!(Lang::from_extension("odin"), Some(Lang::Odin));
 }
+
+#[test]
+fn line_break_after_a_float_point_stays() {
+    let src = "package p\nv := f(\n\t1.\n)\nw := g(x.\n\ty)\n";
+    assert_eq!(
+        squeeze(Lang::Odin, src),
+        "package p\nv := f(1.\n)\nw := g(x. y)\n"
+    );
+}

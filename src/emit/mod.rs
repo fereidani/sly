@@ -15,6 +15,7 @@ pub use self::brackets::Branch;
 use self::brackets::{Brackets, Conditionals};
 use crate::{
     bytes::{is_blank, leading, trailing, trim_end, trim_start},
+    cursor::is_word_byte,
     lang::Lang,
 };
 
@@ -567,11 +568,12 @@ impl<'o> Emitter<'o> {
 
     /// True if Go inserts a semicolon after the last token: an
     /// identifier, keyword, literal, `++`, `--` or closing bracket.
-    const fn ends_go_statement(&self) -> bool {
+    fn ends_go_statement(&self) -> bool {
         matches!(self.last_class, Class::Word)
             || matches!(self.last, b')' | b']' | b'}')
             || (matches!(self.last, b'+' | b'-')
                 && self.before_last == self.last)
+            || (self.last == b'.' && ends_with_float_point(self.out))
     }
 
     fn pend(&mut self, p: Pending) {
@@ -913,4 +915,19 @@ pub fn push_decimal(out: &mut Vec<u8>, n: u64) {
         }
     }
     out.extend_from_slice(digits.get(start..).unwrap_or_default());
+}
+
+/// True if `out` ends with a decimal float whose last byte is its point,
+/// such as `1.` or `1_000.`, after which Go and Odin end a statement at a
+/// line break. After a name, as in `x1.`, the point selects a member on
+/// the next line instead.
+fn ends_with_float_point(out: &[u8]) -> bool {
+    let Some((&b'.', head)) = out.split_last() else {
+        return false;
+    };
+    let digits = trailing(head, |b| b.is_ascii_digit() || b == b'_');
+    let start = head.len() - digits;
+    let before = start.checked_sub(1).and_then(|i| head.get(i));
+    head.get(start).is_some_and(u8::is_ascii_digit)
+        && !before.is_some_and(|&b| b == b'.' || is_word_byte(b))
 }

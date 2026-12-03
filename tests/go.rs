@@ -115,3 +115,15 @@ fn line_directive_counts_only_at_column_one() {
     let src = "func main() {\n\t//line other.go:100\n\tf()\n//line a.go:1\n\tg()\n}\n";
     assert_eq!(go(src), "func main() {\nf()\n//line a.go:1\ng()\n}\n");
 }
+
+#[test]
+fn line_break_after_a_float_point_stays() {
+    // Go ends a statement after a literal such as `1.`, while a point
+    // after a name selects a member from the next line.
+    let src =
+        "package p\nconst (\n\ta = 0.\n\tb = 1_000.\n)\nvar c = (x.\n\ty)\n";
+    assert_eq!(
+        go(src),
+        "package p\nconst (a = 0.\nb = 1_000.\n)\nvar c = (x. y)\n"
+    );
+}
