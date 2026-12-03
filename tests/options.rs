@@ -94,3 +94,17 @@ fn lone_carriage_returns_count_as_lines() {
     let out = squeeze_with(Lang::Go, "/* x\ry */ var a\n", NUMBERED);
     assert_eq!(out, "1|var a\n");
 }
+
+#[test]
+fn control_characters_in_paths_cannot_fake_a_header() {
+    for (format, header) in [
+        (Format::Plain, "==> a\\n==> b <==\\nc.rs <==\n"),
+        (Format::Markdown, "## a\\n==> b <==\\nc.rs\n"),
+        (Format::Xml, "<file path=\"a\\n==&gt; b &lt;==\\nc.rs\">\n"),
+    ] {
+        let mut out = Vec::new();
+        format.wrap("a\n==> b <==\nc.rs", Lang::Rust, b"x\n", &mut out);
+        let out = String::from_utf8(out).unwrap_or_default();
+        assert!(out.starts_with(header), "{out}");
+    }
+}

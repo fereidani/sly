@@ -30,7 +30,7 @@ impl Format {
                 out.push(b'<');
                 tag.write(out);
                 out.extend_from_slice(b" path=\"");
-                escape_attribute(path, out);
+                push_path(path, true, out);
                 out.extend_from_slice(b"\">\n");
                 out.extend_from_slice(body);
                 out.extend_from_slice(newline);
@@ -41,7 +41,7 @@ impl Format {
             Self::Markdown => {
                 let fence = fence_len(body);
                 out.extend_from_slice(b"## ");
-                out.extend_from_slice(path.as_bytes());
+                push_path(path, false, out);
                 out.push(b'\n');
                 out.resize(out.len() + fence, b'`');
                 out.extend_from_slice(lang.fence().as_bytes());
@@ -53,7 +53,7 @@ impl Format {
             }
             Self::Plain => {
                 out.extend_from_slice(b"==> ");
-                out.extend_from_slice(path.as_bytes());
+                push_path(path, false, out);
                 out.extend_from_slice(b" <==\n");
                 out.extend_from_slice(body);
                 out.extend_from_slice(newline);
@@ -106,14 +106,24 @@ impl Tag {
     }
 }
 
-fn escape_attribute(text: &str, out: &mut Vec<u8>) {
-    for &b in text.as_bytes() {
-        match b {
-            b'&' => out.extend_from_slice(b"&amp;"),
-            b'"' => out.extend_from_slice(b"&quot;"),
-            b'<' => out.extend_from_slice(b"&lt;"),
-            b'>' => out.extend_from_slice(b"&gt;"),
-            _ => out.push(b),
+/// Appends `path` for a header. A control character, such as a line
+/// break that would end the header and let a file name fake another, is
+/// written as an escape like `\n`; in an XML attribute, markup
+/// characters become references.
+fn push_path(path: &str, xml: bool, out: &mut Vec<u8>) {
+    for c in path.chars() {
+        match c {
+            _ if c.is_control() => out.extend(
+                c.escape_debug().map(|e| u8::try_from(e).unwrap_or(b'?')),
+            ),
+            '&' if xml => out.extend_from_slice(b"&amp;"),
+            '"' if xml => out.extend_from_slice(b"&quot;"),
+            '<' if xml => out.extend_from_slice(b"&lt;"),
+            '>' if xml => out.extend_from_slice(b"&gt;"),
+            _ => {
+                let mut utf8 = [0; 4];
+                out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+            }
         }
     }
 }
