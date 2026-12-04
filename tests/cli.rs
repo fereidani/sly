@@ -4,17 +4,41 @@ use std::{
     fmt::Write as _,
     fs,
     io::{ErrorKind, Write},
+    ops::Deref,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
 
+/// A directory for one test, removed when the test ends.
+struct Sandbox(PathBuf);
+
+impl Deref for Sandbox {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        // Panicking here would abort a test that is already failing.
+        if let Err(err) = fs::remove_dir_all(&self.0) {
+            eprintln!("cannot remove {}: {err}", self.0.display());
+        }
+    }
+}
+
 /// A fresh directory for one test.
-fn sandbox(name: &str) -> PathBuf {
+fn sandbox(name: &str) -> Sandbox {
     let dir = std::env::temp_dir()
         .join(format!("sly-cli-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    // A run killed before its cleanup leaves its directory behind.
+    if dir.exists() {
+        fs::remove_dir_all(&dir).unwrap();
+    }
     fs::create_dir_all(&dir).unwrap();
-    dir
+    Sandbox(dir)
 }
 
 fn write(dir: &Path, name: &str, text: &str) {
@@ -52,7 +76,7 @@ fn stdout(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
 }
 
-fn project(name: &str) -> PathBuf {
+fn project(name: &str) -> Sandbox {
     let dir = sandbox(name);
     write(
         &dir,
