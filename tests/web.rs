@@ -176,3 +176,10 @@ fn scss_interpolation_reads_comments() {
         "a { b: \"s#{$x /* } \" */}\"; c: \"t#{$y // z\n}\"; }\n"
     );
 }
+
+#[test]
+fn svelte_string_continued_across_crlf() {
+    // A backslash before CRLF continues the string onto the next line.
+    let src = "<p>{\"a\\\r\nb\"}</p>\n";
+    assert_eq!(squeeze(Lang::Svelte, src), src);
+}

@@ -4,7 +4,7 @@
 
 use crate::{
     bytes::{leading, strip_word, trailing},
-    cursor::is_word_byte,
+    cursor::{Cursor, is_word_byte},
 };
 
 /// Deepest nesting of braces and template literals followed.
@@ -190,20 +190,13 @@ fn ends_with_keyword(code: &[u8]) -> bool {
 }
 
 /// Length of the string at the start of `rest`, quotes included. A
-/// string never spans a line unless the break is escaped.
+/// string never spans a line unless the break, CRLF included, is
+/// escaped.
 fn quoted_len(rest: &[u8]) -> Option<usize> {
-    let &q = rest.first()?;
-    let mut escaped = false;
-    for (i, &b) in rest.iter().enumerate().skip(1) {
-        match b {
-            _ if std::mem::take(&mut escaped) => {}
-            b'\\' => escaped = true,
-            b'\n' | b'\r' => return None,
-            _ if b == q => return Some(i + 1),
-            _ => {}
-        }
-    }
-    None
+    let &quote = rest.first()?;
+    let mut cur = Cursor::new(rest);
+    cur.bump(1);
+    cur.skip_quoted(quote, true, false).then(|| cur.pos())
 }
 
 /// Length of the regular expression at the start of `rest`, flags
