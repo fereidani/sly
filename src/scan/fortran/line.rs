@@ -43,6 +43,17 @@ impl Line {
     }
 }
 
+/// The lines of `src`, first to last.
+pub fn lines(src: &[u8]) -> impl Iterator<Item = Line> {
+    let mut pos = 0;
+    std::iter::from_fn(move || {
+        let line = (pos < src.len()).then(|| Line::at(src, pos))?;
+        debug_assert!(line.next > pos, "lines must advance");
+        pos = line.next;
+        Some(line)
+    })
+}
+
 /// The kind of a comment that starts with `text`, whose first byte is the
 /// comment character. A sentinel such as `!$omp`, `c$`, `!dir$` or
 /// `!GCC$` marks a directive that compilers read, and Doxygen and FORD

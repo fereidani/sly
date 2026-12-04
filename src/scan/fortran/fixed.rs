@@ -6,7 +6,9 @@
 //! go, and those only where tabs, long lines and Hollerith constants
 //! leave one reading.
 
-use super::line::{Line, Statement, comment_kind, hides_syntax, hollerith};
+use super::line::{
+    Line, Statement, comment_kind, hides_syntax, hollerith, lines,
+};
 use crate::{
     bytes::{is_blank, leading, trailing, trim_end},
     cursor::BOM,
@@ -48,20 +50,10 @@ pub fn run(src: &[u8], emit: &mut Emitter<'_>) -> Result<(), Anomaly> {
         statement: Statement::default(),
         directive: false,
     };
-    let mut pos = 0;
-    for _ in 0..=src.len() {
-        if pos >= src.len() {
-            return match fixed.open {
-                Open::Quote(_) => Err(Anomaly::UnterminatedLiteral),
-                Open::Nothing | Open::Hollerith => Ok(()),
-            };
-        }
-        let line = Line::at(src, pos);
+    for line in lines(src) {
         fixed.line(line)?;
-        debug_assert!(line.next > pos, "lines must advance");
-        pos = line.next;
     }
-    Err(Anomaly::Stalled)
+    fixed.closed()
 }
 
 struct Fixed<'a, 'e, 'o> {

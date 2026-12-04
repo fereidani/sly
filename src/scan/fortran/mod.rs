@@ -93,15 +93,9 @@ fn switches_form(src: &[u8]) -> bool {
 /// swallow lines, and a backslash at the end of a line joins the next one
 /// to it.
 fn cpp_guard(src: &[u8]) -> Result<(), Anomaly> {
-    let mut pos = 0;
     let mut directive = false;
-    for _ in 0..=src.len() {
-        if pos >= src.len() {
-            return Ok(());
-        }
-        let found = line::Line::at(src, pos);
-        let text = found.text(src);
-        pos = found.next;
+    for line in line::lines(src) {
+        let text = line.text(src);
         let opens = directive || text.first() == Some(&b'#');
         if !opens && text.ends_with(b"\\") {
             return Err(Anomaly::AmbiguousComment);
@@ -114,7 +108,7 @@ fn cpp_guard(src: &[u8]) -> Result<(), Anomaly> {
         }
         directive = opens && text.ends_with(b"\\");
     }
-    Err(Anomaly::Stalled)
+    Ok(())
 }
 
 /// True if every `/*` in a directive line closes on that line.
