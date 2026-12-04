@@ -81,14 +81,14 @@ impl<'a, 'o> Scan<'a, 'o> for PowerShell<'a, '_, 'o> {
             (b'<', Some(b'#')) => self.block_comment()?,
             (b'`', _) => self.backtick(next),
             (b'$', Some(b'{')) => {
-                self.literal(2, skip_braced)?;
+                self.closed_literal(2, |cur| Ok(skip_braced(cur)))?;
                 self.glued = true;
             }
             (b'$', Some(b'(')) if self.glued => self.glued_subexpression()?,
             (b'@', _) => self.at_sign()?,
             _ => {
                 if let Some((quote, n)) = quote_at(self.cur.rest()) {
-                    self.literal(n, |cur| skip_string(cur, quote))?;
+                    self.closed_literal(n, |cur| Ok(skip_string(cur, quote)))?;
                 } else if ENDS_TOKEN.contains(b) {
                     self.run.eat(&mut self.cur, 1);
                     self.glued = false;
@@ -104,23 +104,6 @@ impl<'a, 'o> Scan<'a, 'o> for PowerShell<'a, '_, 'o> {
 }
 
 impl PowerShell<'_, '_, '_> {
-    /// Copies a literal whose opening of `open` bytes is at the cursor,
-    /// with `skip` finding its end.
-    fn literal(
-        &mut self,
-        open: usize,
-        skip: impl FnOnce(&mut Cursor<'_>) -> bool,
-    ) -> Result<(), Anomaly> {
-        self.flush();
-        let start = self.cur.pos();
-        self.cur.bump(open);
-        if !skip(&mut self.cur) {
-            return Err(Anomaly::UnterminatedLiteral);
-        }
-        self.emit.literal(self.cur.since(start));
-        Ok(())
-    }
-
     /// A backtick: before a line break it continues the line; before
     /// anything else it escapes that character, or is whitespace with
     /// it, so both bytes stay.
@@ -189,9 +172,7 @@ impl PowerShell<'_, '_, '_> {
                 return Err(Anomaly::AmbiguousLiteral);
             }
         }
-        self.flush();
-        self.cur.set(probe.pos());
-        self.emit.literal(self.cur.since(start));
+        self.literal_until(probe.pos());
         Ok(())
     }
 
@@ -213,10 +194,7 @@ impl PowerShell<'_, '_, '_> {
         if mixed {
             return Err(Anomaly::AmbiguousLiteral);
         }
-        self.flush();
-        let start = self.cur.pos();
-        self.cur.set(probe.pos());
-        self.emit.literal(self.cur.since(start));
+        self.literal_until(probe.pos());
         Ok(())
     }
 

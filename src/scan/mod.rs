@@ -66,6 +66,52 @@ pub(crate) trait Scan<'a, 'o> {
         run.flush(cur, emit);
     }
 
+    /// Emits the run of code, then the bytes from the cursor to `end` as
+    /// one literal, and moves to `end`.
+    fn literal_until(&mut self, end: usize) {
+        self.flush();
+        let (cur, _, emit) = self.parts();
+        let start = cur.pos();
+        cur.set(end);
+        emit.literal(cur.since(start));
+    }
+
+    /// Emits the run of code, then the literal that opens with the next
+    /// `open` bytes and runs through what `skip` reads after them. Returns
+    /// whether `skip` found where the literal ends.
+    fn literal(
+        &mut self,
+        open: usize,
+        skip: impl FnOnce(&mut Cursor<'a>) -> bool,
+    ) -> bool {
+        let mut probe = *self.parts().0;
+        probe.bump(open);
+        let closed = skip(&mut probe);
+        self.literal_until(probe.pos());
+        closed
+    }
+
+    /// Like [`Scan::literal`] for a literal that must end, read by a
+    /// `skip` that may fail.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the anomaly of `skip`, or with
+    /// [`Anomaly::UnterminatedLiteral`] if the literal does not end.
+    fn closed_literal(
+        &mut self,
+        open: usize,
+        skip: impl FnOnce(&mut Cursor<'a>) -> Result<bool, Anomaly>,
+    ) -> Result<(), Anomaly> {
+        let mut probe = *self.parts().0;
+        probe.bump(open);
+        if !skip(&mut probe)? {
+            return Err(Anomaly::UnterminatedLiteral);
+        }
+        self.literal_until(probe.pos());
+        Ok(())
+    }
+
     /// Reads every token, then emits the code still pending.
     fn scan(&mut self) -> Result<(), Anomaly> {
         // Every round moves the cursor, so the input bounds the rounds.

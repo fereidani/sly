@@ -182,12 +182,12 @@ impl<'a, 'o> Scan<'a, 'o> for Basic<'a, '_, 'o> {
             }
             b'\n' | b'\r' => self.line_break(),
             b'\'' => self.comment(self.cur.pos())?,
-            b'"' => self.string(self.cur.pos())?,
+            b'"' => self.string()?,
             b'$' if self.dialect == Dialect::Net
                 && self.cur.peek_at(1) == Some(b'"')
                 && !self.after_word() =>
             {
-                self.string(self.cur.pos())?;
+                self.string()?;
             }
             b'[' => self.bracketed()?,
             b if b >= 0x80 && self.dialect == Dialect::Net => self.unicode()?,
@@ -258,10 +258,9 @@ impl Basic<'_, '_, '_> {
         Ok(())
     }
 
-    /// A string from `start`, at its `"` or at the `$` of an
+    /// A string from the cursor, at its `"` or at the `$` of an
     /// interpolated one.
-    fn string(&mut self, start: usize) -> Result<(), Anomaly> {
-        self.run.flush_until(&self.cur, start, self.emit);
+    fn string(&mut self) -> Result<(), Anomaly> {
         let rule = match (self.dialect, self.cur.peek()) {
             (Dialect::Net, Some(b'$')) => 0,
             (Dialect::Net, _) => 1,
@@ -269,15 +268,13 @@ impl Basic<'_, '_, '_> {
         };
         let mut probe = self.cur;
         let closed = skip_form(&mut probe, &VB_STRINGS, rule)?;
-        let text = probe.since(start);
         if self.dialect == Dialect::Net {
             if !closed {
                 return Err(Anomaly::UnterminatedLiteral);
             }
-            net_string(text)?;
+            net_string(self.cur.slice(self.cur.pos(), probe.pos()))?;
         }
-        self.cur = probe;
-        self.emit.literal(text);
+        self.literal_until(probe.pos());
         self.note(Last::Other, false);
         Ok(())
     }

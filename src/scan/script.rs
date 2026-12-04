@@ -532,7 +532,7 @@ impl<'a> Script<'a, '_, '_> {
     /// Emits as an operand the literal from `start`, at or before the
     /// cursor, to where `skip` leaves the cursor. `skip` returns false if
     /// the literal is unterminated.
-    fn literal(
+    fn literal_at(
         &mut self,
         start: usize,
         skip: impl FnOnce(&mut Cursor<'a>) -> Result<bool, Anomaly>,
@@ -547,7 +547,7 @@ impl<'a> Script<'a, '_, '_> {
 
     fn quoted(&mut self, quote: u8) -> Result<(), Anomaly> {
         let ruby = self.dialect == Dialect::Ruby;
-        self.literal(self.cur.pos(), |cur| {
+        self.literal_at(self.cur.pos(), |cur| {
             if ruby {
                 return ruby::skip_string(cur, quote);
             }
@@ -559,7 +559,7 @@ impl<'a> Script<'a, '_, '_> {
     /// `/.../` with flags. Regex literals may span lines.
     fn regex(&mut self) -> Result<(), Anomaly> {
         let ruby = self.dialect == Dialect::Ruby;
-        self.literal(self.cur.pos(), |cur| {
+        self.literal_at(self.cur.pos(), |cur| {
             cur.bump(1);
             let closed = if ruby {
                 ruby::skip_interpolated(cur, b'/')?
@@ -577,7 +577,7 @@ impl<'a> Script<'a, '_, '_> {
         let Some(percent) = ruby::Percent::read(self.cur.rest()) else {
             return Ok(false);
         };
-        self.literal(self.cur.pos(), |cur| percent.skip(cur, 0))?;
+        self.literal_at(self.cur.pos(), |cur| percent.skip(cur, 0))?;
         Ok(true)
     }
 
@@ -814,7 +814,7 @@ impl<'a> Script<'a, '_, '_> {
         {
             return Ok(false);
         }
-        self.literal(start, |cur| {
+        self.literal_at(start, |cur| {
             cur.bump(gap + 1);
             let closed = cur.skip_delimited(open)
                 && (parts == 1 || skip_replacement(cur, open));

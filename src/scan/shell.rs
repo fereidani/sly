@@ -242,27 +242,17 @@ impl Shell<'_, '_, '_> {
 
     /// A quoted string starting `skip` bytes past the cursor.
     fn quoted(&mut self, skip: usize) -> Result<(), Anomaly> {
-        self.flush();
-        let start = self.cur.pos();
-        self.cur.bump(skip);
-        if !skip_quotes(&mut self.cur)? {
-            return Err(Anomaly::UnterminatedLiteral);
-        }
-        self.emit.literal(self.cur.since(start));
-        Ok(())
+        self.closed_literal(skip, skip_quotes)
     }
 
     /// `((...))` or `$((...))`, copied as one literal so that `<<` inside
     /// is not taken for a heredoc.
     fn arithmetic(&mut self, skip: usize) -> Result<(), Anomaly> {
-        self.flush();
-        let start = self.cur.pos();
-        self.cur.bump(skip + 1);
-        if !self.cur.skip_delimited(b'(') {
-            return Err(Anomaly::Unclosed);
+        if self.literal(skip + 1, |cur| cur.skip_delimited(b'(')) {
+            Ok(())
+        } else {
+            Err(Anomaly::Unclosed)
         }
-        self.emit.literal(self.cur.since(start));
-        Ok(())
     }
 
     /// Records `<<LABEL`, `<<-LABEL` or a quoted label; the body follows

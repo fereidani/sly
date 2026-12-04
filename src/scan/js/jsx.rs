@@ -94,13 +94,9 @@ impl Js<'_, '_, '_> {
             }
             b'{' => self.jsx_expression()?,
             b'"' | b'\'' => {
-                self.flush();
-                let start = self.cur.pos();
-                self.cur.bump(1);
-                if !self.cur.skip_quoted(b, false, true) {
-                    return Err(Anomaly::UnterminatedLiteral);
-                }
-                self.emit.literal(self.cur.since(start));
+                self.closed_literal(1, |cur| {
+                    Ok(cur.skip_quoted(b, false, true))
+                })?;
             }
             _ => {
                 self.run.eat(&mut self.cur, 1);

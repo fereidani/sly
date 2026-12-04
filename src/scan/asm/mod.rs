@@ -402,19 +402,16 @@ impl<'a> Asm<'a, '_, '_> {
     /// A string in double quotes or, in NASM, backquotes. It ends at its
     /// line; only some dialects have escapes.
     fn string(&mut self, quote: u8) {
-        self.flush();
-        let start = self.cur.pos();
-        self.cur.bump(1);
-        let escapes = !matches!(
-            (self.syntax.dialect, quote),
-            (Dialect::Nasm | Dialect::Masm, b'"')
-        );
-        if self.syntax.dialect == Dialect::Go {
-            self.cur.skip_quoted_to_lf(quote);
-        } else {
-            self.cur.skip_quoted(quote, escapes, false);
-        }
-        self.emit.literal(self.cur.since(start));
+        let dialect = self.syntax.dialect;
+        let escapes =
+            !matches!((dialect, quote), (Dialect::Nasm | Dialect::Masm, b'"'));
+        self.literal(1, |cur| {
+            if dialect == Dialect::Go {
+                cur.skip_quoted_to_lf(quote)
+            } else {
+                cur.skip_quoted(quote, escapes, false)
+            }
+        });
         self.wrote();
     }
 
@@ -448,15 +445,7 @@ impl<'a> Asm<'a, '_, '_> {
                 self.run.eat(&mut self.cur, len.min(rest.len()));
                 self.wrote();
             }
-            Dialect::Go => {
-                self.flush();
-                let start = self.cur.pos();
-                self.cur.bump(1);
-                self.cur.skip_quoted_to_lf(b'\'');
-                self.emit.literal(self.cur.since(start));
-                self.wrote();
-            }
-            Dialect::Nasm | Dialect::Masm => self.string(b'\''),
+            Dialect::Go | Dialect::Nasm | Dialect::Masm => self.string(b'\''),
         }
         Ok(())
     }

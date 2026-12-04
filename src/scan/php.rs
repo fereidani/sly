@@ -77,8 +77,16 @@ impl<'a, 'o> Scan<'a, 'o> for Php<'a, '_, 'o> {
             b'#' if next != Some(b'[') => self.line_comment(),
             b'/' if next == Some(b'/') => self.line_comment(),
             b'/' if next == Some(b'*') => self.block_comment()?,
-            b'\'' => self.quoted()?,
-            b'"' | b'`' => self.interpolated()?,
+            b'\'' => {
+                self.closed_literal(1, |cur| {
+                    Ok(cur.skip_quoted(b'\'', true, true))
+                })?;
+            }
+            b'"' | b'`' => {
+                self.closed_literal(1, |cur| {
+                    skip_frames(cur, Frame::Text(b)).map(|()| true)
+                })?;
+            }
             b'<' if self.cur.at(b"<<<") && self.heredoc()? => {}
             b';' if self.halt => {
                 self.run.eat(&mut self.cur, 1);
@@ -237,29 +245,6 @@ impl Php<'_, '_, '_> {
             }
         }
         self.emit.comment(text, kind, Gap::Space);
-        Ok(())
-    }
-
-    fn quoted(&mut self) -> Result<(), Anomaly> {
-        self.flush();
-        let start = self.cur.pos();
-        self.cur.bump(1);
-        if !self.cur.skip_quoted(b'\'', true, true) {
-            return Err(Anomaly::UnterminatedLiteral);
-        }
-        self.emit.literal(self.cur.since(start));
-        Ok(())
-    }
-
-    fn interpolated(&mut self) -> Result<(), Anomaly> {
-        self.flush();
-        let start = self.cur.pos();
-        let Some(quote) = self.cur.peek() else {
-            return Ok(());
-        };
-        self.cur.bump(1);
-        skip_frames(&mut self.cur, Frame::Text(quote))?;
-        self.emit.literal(self.cur.since(start));
         Ok(())
     }
 

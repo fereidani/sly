@@ -308,19 +308,15 @@ impl Yaml<'_, '_, '_> {
     }
 
     fn quoted(&mut self, quote: u8) -> Result<(), Anomaly> {
-        self.flush();
         let start = self.cur.pos();
         self.note_bare(start);
-        self.cur.bump(1);
-        let closed = if quote == b'"' {
-            self.cur.skip_quoted(b'"', true, true)
-        } else {
-            skip_single(&mut self.cur)
-        };
-        if !closed {
-            return Err(Anomaly::UnterminatedLiteral);
-        }
-        self.emit.literal(self.cur.since(start));
+        self.closed_literal(1, |cur| {
+            Ok(if quote == b'"' {
+                cur.skip_quoted(b'"', true, true)
+            } else {
+                skip_single(cur)
+            })
+        })?;
         self.line.last = Some(quote);
         self.line.token = (start, start);
         Ok(())

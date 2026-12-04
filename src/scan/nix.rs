@@ -173,16 +173,15 @@ impl Nix<'_, '_, '_> {
     /// the next `${`.
     fn string(&mut self, skip: usize, indented: bool) -> Result<(), Anomaly> {
         self.header = false;
-        self.flush();
-        let start = self.cur.pos();
-        self.cur.bump(skip);
+        let mut probe = self.cur;
+        probe.bump(skip);
         let interp = if indented {
-            skip_indented(&mut self.cur)
+            skip_indented(&mut probe)
         } else {
-            skip_quoted(&mut self.cur)
+            skip_quoted(&mut probe)
         }
         .ok_or(Anomaly::UnterminatedLiteral)?;
-        self.emit.literal(self.cur.since(start));
+        self.literal_until(probe.pos());
         if interp {
             self.push(if indented { Frame::Ind } else { Frame::Str })?;
         }

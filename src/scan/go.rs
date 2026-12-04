@@ -85,12 +85,17 @@ impl<'a, 'o> Scan<'a, 'o> for Go<'a, '_, 'o> {
                 self.block_comment()?;
             }
             b'"' | b'\'' => {
-                self.literal(|cur| cur.skip_quoted_to_lf(b));
+                // Interpreted strings and runes end at an LF, while a CR
+                // is part of them; an unterminated one is copied as is,
+                // for the compiler to reject.
+                self.code_seen();
+                self.literal(1, |cur| cur.skip_quoted_to_lf(b));
             }
             b'`' => {
-                if !self.literal(|cur| cur.skip_quoted(b'`', false, true)) {
-                    return Err(Anomaly::UnterminatedLiteral);
-                }
+                self.code_seen();
+                self.closed_literal(1, |cur| {
+                    Ok(cur.skip_quoted(b'`', false, true))
+                })?;
             }
             _ => {
                 self.code_seen();
@@ -117,21 +122,6 @@ impl Go<'_, '_, '_> {
             self.emit.literal(b"\n");
             self.blanks = Blanks::Kept;
         }
-    }
-
-    /// Copies the literal whose opening quote is at the cursor, with
-    /// `skip` finding its end, and returns whether it was closed.
-    /// Interpreted strings and runes end at an LF, while a CR is part of
-    /// them; an unterminated one is copied as is, like the compiler would
-    /// reject it.
-    fn literal(&mut self, skip: impl FnOnce(&mut Cursor<'_>) -> bool) -> bool {
-        self.code_seen();
-        self.flush();
-        let start = self.cur.pos();
-        self.cur.bump(1);
-        let closed = skip(&mut self.cur);
-        self.emit.literal(self.cur.since(start));
-        closed
     }
 
     fn line_comment(&mut self) {

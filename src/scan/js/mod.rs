@@ -434,11 +434,7 @@ impl Js<'_, '_, '_> {
 
     /// Quoted strings end at the line; an unterminated one is copied as is.
     fn string(&mut self, quote: u8) {
-        self.flush();
-        let start = self.cur.pos();
-        self.cur.bump(1);
-        self.cur.skip_quoted(quote, true, false);
-        self.emit.literal(self.cur.since(start));
+        self.literal(1, |cur| cur.skip_quoted(quote, true, false));
         // The module name of `import` or `from` ends the declaration.
         self.prev = if std::mem::take(&mut self.specifier) {
             Prev::Semi
