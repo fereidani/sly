@@ -9,7 +9,7 @@ use memchr::memchr;
 
 use super::lex::{
     Reference, cdata_len, char_number, comment_len, is_space, name_len, pi_len,
-    quoted_len, reference,
+    quoted_len, references,
 };
 use crate::{
     bytes::{leading, run_len},
@@ -82,18 +82,11 @@ impl<'a> Entities<'a> {
         if memchr(b'%', value).is_some() {
             return Err(Anomaly::Malformed);
         }
-        let mut at = 0;
-        // Every step moves past at least one byte.
-        for _ in 0..=value.len() {
-            let rest = value.get(at..).unwrap_or_default();
-            let Some(i) = memchr(b'&', rest) else {
-                out.extend_from_slice(rest);
-                return Ok(());
-            };
-            out.extend_from_slice(rest.get(..i).unwrap_or_default());
-            let tail = rest.get(i..).unwrap_or_default();
-            let (_, len) = reference(tail)?;
-            let r = tail.get(..len).unwrap_or_default();
+        let mut copied = 0;
+        for found in references(value) {
+            let (at, _, len) = found?;
+            out.extend_from_slice(value.get(copied..at).unwrap_or_default());
+            let r = value.get(at..at + len).unwrap_or_default();
             match char_value(r) {
                 Some(c) => {
                     let mut utf8 = [0; 4];
@@ -101,25 +94,20 @@ impl<'a> Entities<'a> {
                 }
                 None => out.extend_from_slice(r),
             }
-            at += i + len;
+            copied = at + len;
         }
-        Err(Anomaly::Stalled)
+        out.extend_from_slice(value.get(copied..).unwrap_or_default());
+        Ok(())
     }
 
     /// Expanded size of `text` and whether it holds markup, directly or
     /// through the entities it references.
     fn measure(&self, text: &[u8]) -> Result<(usize, bool), Anomaly> {
-        let mut size = 0usize;
         let mut markup = memchr(b'<', text).is_some();
-        let mut at = 0;
-        // Every step moves past one reference.
-        for _ in 0..=text.len() {
-            let rest = text.get(at..).unwrap_or_default();
-            let Some(i) = memchr(b'&', rest) else {
-                size = size.saturating_add(rest.len());
-                break;
-            };
-            let (r, len) = reference(rest.get(i..).unwrap_or_default())?;
+        // Text outside references counts byte for byte.
+        let mut size = text.len();
+        for found in references(text) {
+            let (_, r, len) = found?;
             let inner = match r {
                 Reference::Builtin => len,
                 Reference::Entity(name) => {
@@ -128,8 +116,7 @@ impl<'a> Entities<'a> {
                     e.size
                 }
             };
-            size = size.saturating_add(i).saturating_add(inner);
-            at += i + len;
+            size = size.saturating_sub(len).saturating_add(inner);
         }
         if size > MAX_SIZE {
             return Err(Anomaly::Malformed);
@@ -228,22 +215,14 @@ impl<'a> Entities<'a> {
     /// Checks that no reference in the attribute value `value` brings in
     /// markup.
     fn check_value(&self, value: &[u8]) -> Result<(), Anomaly> {
-        let mut at = 0;
-        // Every step moves past one reference.
-        for _ in 0..=value.len() {
-            let rest = value.get(at..).unwrap_or_default();
-            let Some(i) = memchr(b'&', rest) else {
-                return Ok(());
-            };
-            let (r, len) = reference(rest.get(i..).unwrap_or_default())?;
-            if let Reference::Entity(name) = r
+        for found in references(value) {
+            if let (_, Reference::Entity(name), _) = found?
                 && self.get(name).is_none_or(|e| e.markup)
             {
                 return Err(Anomaly::Malformed);
             }
-            at += i + len;
         }
-        Err(Anomaly::Stalled)
+        Ok(())
     }
 }
 

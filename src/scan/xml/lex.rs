@@ -42,6 +42,38 @@ pub enum Reference<'a> {
     Entity(&'a [u8]),
 }
 
+/// The references in `text`, each with its offset and length. A `&` that
+/// starts no well-formed reference yields an error and ends the walk.
+/// Every item moves past its `&`, so there are at most `text.len()`.
+pub const fn references(text: &[u8]) -> References<'_> {
+    References { text, at: 0 }
+}
+
+/// Iterator returned by [`references`].
+pub struct References<'a> {
+    text: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Iterator for References<'a> {
+    type Item = Result<(usize, Reference<'a>, usize), Anomaly>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let rest = self.text.get(self.at..)?;
+        let start = self.at + memchr(b'&', rest)?;
+        match reference(self.text.get(start..).unwrap_or_default()) {
+            Ok((r, len)) => {
+                self.at = start + len;
+                Some(Ok((start, r, len)))
+            }
+            Err(anomaly) => {
+                self.at = self.text.len();
+                Some(Err(anomaly))
+            }
+        }
+    }
+}
+
 /// Reads the reference at the start of `rest`, which starts with `&`, and
 /// returns it with its length.
 ///

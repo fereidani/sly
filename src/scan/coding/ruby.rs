@@ -45,35 +45,53 @@ fn marker(s: &[u8]) -> Option<usize> {
 }
 
 /// The value of the last `coding` or `encoding` entry of a magic
-/// comment, as `parser_magic_comment` reads it.
+/// comment.
 fn magic(body: &[u8]) -> Option<&[u8]> {
+    let mut found = None;
+    let magic = magic_entries(body, |name, value| {
+        if is_coding_name(name) {
+            found = Some(value);
+        }
+    });
+    found.filter(|_| magic)
+}
+
+/// Calls `each` with the name and value of every entry of the magic
+/// comment whose body after `#` is `body`, as `parser_magic_comment`
+/// reads them: entries separated by `;` between two `-*-` markers, or
+/// else a lone entry. Returns false if `body` is no magic comment.
+pub fn magic_entries<'a>(
+    body: &'a [u8],
+    mut each: impl FnMut(&'a [u8], &'a [u8]),
+) -> bool {
     if body.len() <= 7 {
-        return None;
+        return false;
     }
     let (s, indicator) = match marker(body) {
         Some(beg) => {
-            let tail = body.get(beg..)?;
-            let end = marker(tail)?;
-            (tail.get(..end.checked_sub(3)?)?, true)
+            let tail = body.get(beg..).unwrap_or_default();
+            let inner =
+                marker(tail).and_then(|end| tail.get(..end.checked_sub(3)?));
+            let Some(inner) = inner else {
+                return false;
+            };
+            (inner, true)
         }
         None => (body, false),
     };
-    let mut found = None;
     let mut i = 0;
     for _ in 0..=s.len() {
         let Some(entry) = entry(s, i, indicator) else {
             break;
         };
         i = entry.next;
-        if let Some((name, value)) = entry.pair {
-            if is_coding_name(name) {
-                found = Some(value);
-            }
-        } else if !indicator {
-            return None;
+        match entry.pair {
+            Some((name, value)) => each(name, value),
+            None if !indicator => return false,
+            None => {}
         }
     }
-    found
+    true
 }
 
 /// One `name: value` entry of a magic comment, read from offset `i`.

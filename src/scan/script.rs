@@ -869,9 +869,9 @@ fn is_package_head(before: &[u8]) -> bool {
         })
 }
 
-/// Ruby magic comments, `# frozen_string_literal: true` and its kin,
-/// written plainly or in Emacs style between `-*-` marks. Ruby matches
-/// the names ignoring case, with `-` and `_` interchangeable.
+/// True for a Ruby magic comment, such as `# frozen_string_literal: true`,
+/// that names a setting other than the encoding. Ruby matches the names
+/// ignoring case, with `-` and `_` interchangeable.
 fn is_ruby_magic(text: &[u8]) -> bool {
     const NAMES: [&[u8]; 4] = [
         b"frozen_string_literal",
@@ -879,22 +879,15 @@ fn is_ruby_magic(text: &[u8]) -> bool {
         b"warn_indent",
         b"warn_past_scope",
     ];
-    let body = text.get(1..).unwrap_or_default().trim_ascii();
-    let emacs = body
-        .strip_prefix(b"-*-")
-        .and_then(|b| b.strip_suffix(b"-*-"));
-    let entries = emacs.unwrap_or(body);
-    entries.split(|&b| b == b';').any(|entry| {
-        let entry = entry.trim_ascii_start();
-        NAMES.iter().any(|name| {
-            let head = entry.get(..name.len()).unwrap_or_default();
-            let same = head.len() == name.len()
-                && head.iter().zip(name.iter()).all(|(&a, &b)| {
+    let mut magic = false;
+    coding::magic_entries(text.get(1..).unwrap_or_default(), |name, _| {
+        magic |= NAMES.iter().any(|want| {
+            name.len() == want.len()
+                && name.iter().zip(want.iter()).all(|(&a, &b)| {
                     let a = if a == b'-' { b'_' } else { a };
                     a.eq_ignore_ascii_case(&b)
-                });
-            let rest = entry.get(name.len()..).unwrap_or_default();
-            same && rest.trim_ascii_start().first() == Some(&b':')
-        })
-    })
+                })
+        });
+    });
+    magic
 }

@@ -22,7 +22,7 @@ use self::{
     lex::{
         Reference, cdata_len, check_chars, comment_len, declaration_len,
         is_name_start, is_space, name_len, pi_len, pseudo_attribute,
-        quoted_len, reference,
+        quoted_len, references,
     },
 };
 use crate::{
@@ -351,27 +351,16 @@ impl<'a> Scanner<'a, '_, '_> {
         text: &[u8],
         attr: bool,
     ) -> Result<(), Anomaly> {
-        let mut from = 0;
-        // Every step moves past one reference.
-        for _ in 0..text.len() {
-            let tail = text.get(from..).unwrap_or_default();
-            let Some(i) = memchr(b'&', tail) else {
-                break;
+        for found in references(text) {
+            let (_, Reference::Entity(name), _) = found? else {
+                continue;
             };
-            let (r, n) = reference(tail.get(i..).unwrap_or_default())?;
-            if let Reference::Entity(name) = r {
-                let entity = self
-                    .declared
-                    .entities
-                    .get(name)
-                    .ok_or(Anomaly::Malformed)?;
-                self.expanded = self.expanded.saturating_add(entity.size);
-                if (attr && entity.markup) || self.expanded > self.max_expanded
-                {
-                    return Err(Anomaly::Malformed);
-                }
+            let entity =
+                self.declared.entities.get(name).ok_or(Anomaly::Malformed)?;
+            self.expanded = self.expanded.saturating_add(entity.size);
+            if (attr && entity.markup) || self.expanded > self.max_expanded {
+                return Err(Anomaly::Malformed);
             }
-            from += i + n;
         }
         Ok(())
     }

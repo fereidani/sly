@@ -524,6 +524,17 @@ fn ruby_interpolation_in_quoted_strings_reads_nested_literals() {
 }
 
 #[test]
+fn ruby_magic_comments_are_read_as_ruby_reads_them() {
+    // Ruby finds the `-*-` markers anywhere in the comment, and a comment
+    // without them holds a single entry.
+    let src = "# x -*- frozen_string_literal: true -*-\n# frozen_string_literal: true; x: y\nx = 1\n";
+    assert_eq!(
+        squeeze(Lang::Ruby, src),
+        "# x -*- frozen_string_literal: true -*-\nx = 1\n"
+    );
+}
+
+#[test]
 fn ruby_end_marker_with_trailing_blanks_stays_an_identifier() {
     let src = "x = 1\n__END__ \n# c\n";
     assert_eq!(squeeze(Lang::Ruby, src), "x = 1\n__END__ \n");

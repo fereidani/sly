@@ -42,9 +42,9 @@ fn skip_char(cur: &mut Cursor<'_>) {
 /// Returns false if the input ends first.
 pub fn skip_string(cur: &mut Cursor<'_>, quote: Quote) -> bool {
     for _ in 0..=cur.remaining() {
-        let Some(b) = cur.peek() else {
+        if cur.is_eof() {
             return false;
-        };
+        }
         let n = quote_len(cur, quote);
         if n > 0 {
             cur.bump(n);
@@ -53,27 +53,36 @@ pub fn skip_string(cur: &mut Cursor<'_>, quote: Quote) -> bool {
                 return true;
             }
             cur.bump(again);
-        } else if quote == Quote::Double && b == b'`' {
-            cur.bump(1);
-            if cur.is_eof() {
-                return false;
-            }
-            skip_char(cur);
-        } else if quote == Quote::Double && b == b'$' {
-            if !skip_dollar(cur, false) {
-                return false;
-            }
-        } else {
-            skip_char(cur);
+        } else if !skip_body_char(cur, quote, false) {
+            return false;
         }
     }
     false
 }
 
+/// Skips the character at the cursor in a string body: in an expandable
+/// string a backtick takes the next character along and `$` may start
+/// embedded code, read as `here` says. Returns false if that code does
+/// not close.
+fn skip_body_char(cur: &mut Cursor<'_>, quote: Quote, here: bool) -> bool {
+    match cur.peek() {
+        Some(b'`') if quote == Quote::Double => {
+            cur.bump(1);
+            skip_char(cur);
+            true
+        }
+        Some(b'$') if quote == Quote::Double => skip_dollar(cur, here),
+        _ => {
+            skip_char(cur);
+            true
+        }
+    }
+}
+
 /// Skips a `$` in an expandable string with what it starts: `$(...)`,
 /// `${...}`, or one of the one-character variables `$$`, `$?` and `$^`,
 /// whose second byte must not start anything.
-pub fn skip_dollar(cur: &mut Cursor<'_>, here: bool) -> bool {
+fn skip_dollar(cur: &mut Cursor<'_>, here: bool) -> bool {
     match cur.peek_at(1) {
         Some(b'(') => {
             cur.bump(2);
@@ -169,18 +178,8 @@ pub fn skip_here_body(cur: &mut Cursor<'_>, quote: Quote) -> bool {
         if matches!(b, b'\r' | b'\n') {
             cur.eat_line_break(true);
             line_start = true;
-        } else if quote == Quote::Double && b == b'`' {
-            cur.bump(1);
-            if cur.is_eof() {
-                return false;
-            }
-            skip_char(cur);
-        } else if quote == Quote::Double && b == b'$' {
-            if !skip_dollar(cur, true) {
-                return false;
-            }
-        } else {
-            skip_char(cur);
+        } else if !skip_body_char(cur, quote, true) {
+            return false;
         }
     }
     false

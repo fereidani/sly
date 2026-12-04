@@ -9,6 +9,8 @@
 
 mod ruby;
 
+pub(crate) use ruby::magic_entries;
+
 use super::Anomaly;
 use crate::{
     bytes::{is_blank, leading, trim_start},

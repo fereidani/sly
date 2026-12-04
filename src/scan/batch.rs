@@ -93,23 +93,25 @@ impl Batch<'_, '_, '_> {
                 return true;
             }
             self.emit.literal(line);
-            self.joined = ends_with_caret(line);
-            self.track(line);
+            self.joined = self.walk(line, true);
+            self.echo(line);
             return false;
         }
         let body = trim_start(line, is_blank);
         if body.is_empty() {
             return false;
         }
-        let joins = ends_with_caret(body);
+        // Labels and remarks open no blocks; only such lines may go.
+        let command = !body.starts_with(b":") && rem_line(body).is_none();
+        let joins = self.walk(body, command);
         if !joins && self.droppable(body) {
             self.emit.comment(body, Kind::Plain, Gap::Space);
             return false;
         }
         self.emit.literal(body);
         self.joined = joins;
-        if !body.starts_with(b":") && rem_line(body).is_none() {
-            self.track(body);
+        if command {
+            self.echo(body);
         }
         false
     }
@@ -127,9 +129,9 @@ impl Batch<'_, '_, '_> {
         rem_line(body).is_some_and(|silent| silent || self.echo_off)
     }
 
-    /// Follows `echo off` and `echo on`, and the parentheses of a command
-    /// line outside quotes and caret escapes.
-    fn track(&mut self, line: &[u8]) {
+    /// Follows `echo off` and `echo on`, which decide whether a `REM` line
+    /// is echoed.
+    fn echo(&mut self, line: &[u8]) {
         let command = trim_start(trim_start(line, |b| b == b'@'), is_blank);
         if let Some(arg) = word_after(command, b"echo") {
             if word_after(arg, b"off").is_some() {
@@ -138,18 +140,31 @@ impl Batch<'_, '_, '_> {
                 self.echo_off = false;
             }
         }
-        let mut quoted = false;
-        let mut escaped = false;
+    }
+
+    /// Reads `line` as `cmd.exe` reads quotes and carets: adds the
+    /// parentheses outside quotes and escapes to the block depth if
+    /// `blocks`, and returns whether the line ends with a caret outside
+    /// quotes that no caret escapes, which joins the next line to it.
+    fn walk(&mut self, line: &[u8], blocks: bool) -> bool {
+        let line = trim_end(line, |b| b == b'\r');
+        let (mut quoted, mut escaped, mut joins) = (false, false, false);
         for &b in line {
+            joins = false;
             match b {
                 _ if escaped => escaped = false,
                 b'"' => quoted = !quoted,
-                b'^' if !quoted => escaped = true,
-                b'(' if !quoted => self.depth = self.depth.saturating_add(1),
-                b')' if !quoted => self.depth = self.depth.saturating_sub(1),
+                b'^' if !quoted => (escaped, joins) = (true, true),
+                b'(' if !quoted && blocks => {
+                    self.depth = self.depth.saturating_add(1);
+                }
+                b')' if !quoted && blocks => {
+                    self.depth = self.depth.saturating_sub(1);
+                }
                 _ => {}
             }
         }
+        joins
     }
 }
 
@@ -172,28 +187,6 @@ fn word_after<'a>(text: &'a [u8], word: &[u8]) -> Option<&'a [u8]> {
     let ends = rest.first().is_none_or(|&b| !b.is_ascii_alphanumeric());
     (head.eq_ignore_ascii_case(word) && ends)
         .then(|| trim_start(rest, is_blank))
-}
-
-/// True if `line` ends with a caret outside quotes that no caret escapes,
-/// which joins the next line to it.
-fn ends_with_caret(line: &[u8]) -> bool {
-    let line = trim_end(line, |b| b == b'\r');
-    let mut quoted = false;
-    let mut escaped = false;
-    let mut last_escape = false;
-    for &b in line {
-        last_escape = false;
-        match b {
-            _ if escaped => escaped = false,
-            b'"' => quoted = !quoted,
-            b'^' if !quoted => {
-                escaped = true;
-                last_escape = true;
-            }
-            _ => {}
-        }
-    }
-    last_escape
 }
 
 /// True if the script names its own full path, `%0` or `%~f0` and the

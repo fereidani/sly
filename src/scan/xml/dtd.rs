@@ -12,9 +12,9 @@ use memchr::memmem;
 use super::{
     Scanner,
     entity::Entities,
-    lex::{comment_len, is_space, name_len, pi_len, quoted_len},
+    lex::{is_space, name_len, quoted_len},
 };
-use crate::{bytes::leading, emit::Kind, scan::Anomaly};
+use crate::{bytes::leading, scan::Anomaly};
 
 /// What the internal subset declares that the document relies on.
 #[derive(Debug, Default)]
@@ -108,16 +108,8 @@ impl<'a> Scanner<'a, '_, '_> {
                     self.cur.bump(len + 1);
                     self.emit.code(rest.get(..len + 2).unwrap_or_default());
                 }
-                [b'<', b'!', b'-', b'-', ..] => {
-                    let len = comment_len(rest)?;
-                    let text = rest.get(..len).unwrap_or_default();
-                    self.cur.bump(len);
-                    self.emit.comment(text, Kind::Plain, super::GAP);
-                }
-                [b'<', b'?', ..] => {
-                    let len = pi_len(rest)?;
-                    self.cur.copy(len, self.emit);
-                }
+                [b'<', b'!', b'-', b'-', ..] => self.comment()?,
+                [b'<', b'?', ..] => self.pi()?,
                 [b'<', b'!', ..] => self.markup_declaration()?,
                 _ => return Err(Anomaly::Malformed),
             }

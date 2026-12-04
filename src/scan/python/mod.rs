@@ -193,22 +193,7 @@ impl Python<'_, '_, '_> {
     /// do not count.
     fn indentation(&mut self) -> Result<(), Anomaly> {
         let start = self.cur.pos();
-        let (mut col, mut alt) = (0u32, 0u32);
-        for _ in 0..=self.cur.remaining() {
-            match self.cur.peek() {
-                Some(b' ') => {
-                    col = col.saturating_add(1);
-                    alt = alt.saturating_add(1);
-                }
-                Some(b'\t') => {
-                    col = (col / 8).saturating_add(1).saturating_mul(8);
-                    alt = alt.saturating_add(1);
-                }
-                Some(0x0C) => (col, alt) = (0, 0),
-                _ => break,
-            }
-            self.cur.bump(1);
-        }
+        let (col, alt) = indent_columns(&mut self.cur);
         if matches!(self.cur.peek(), None | Some(b'#' | b'\n' | b'\r')) {
             return Ok(());
         }
@@ -436,18 +421,7 @@ impl Python<'_, '_, '_> {
             if !probe.eat_line_break(true) {
                 return false;
             }
-            let mut col = 0u32;
-            for _ in 0..=probe.remaining() {
-                match probe.peek() {
-                    Some(b' ') => col = col.saturating_add(1),
-                    Some(b'\t') => {
-                        col = (col / 8).saturating_add(1).saturating_mul(8);
-                    }
-                    Some(0x0C) => col = 0,
-                    _ => break,
-                }
-                probe.bump(1);
-            }
+            let (col, _) = indent_columns(&mut probe);
             if !matches!(probe.peek(), None | Some(b'#' | b'\n' | b'\r')) {
                 return col == want;
             }
@@ -482,6 +456,31 @@ fn skip_plain(
         }
     }
     false
+}
+
+/// Moves past the indentation at the cursor and returns its columns as
+/// `CPython` counts them: a space adds one, a tab moves to the next
+/// multiple of eight and a form feed starts over. The second count takes
+/// a tab as one column; `CPython` compares both to catch inconsistent
+/// tabs.
+fn indent_columns(cur: &mut Cursor<'_>) -> (u32, u32) {
+    let (mut col, mut alt) = (0u32, 0u32);
+    for _ in 0..=cur.remaining() {
+        match cur.peek() {
+            Some(b' ') => {
+                col = col.saturating_add(1);
+                alt = alt.saturating_add(1);
+            }
+            Some(b'\t') => {
+                col = (col / 8).saturating_add(1).saturating_mul(8);
+                alt = alt.saturating_add(1);
+            }
+            Some(0x0C) => (col, alt) = (0, 0),
+            _ => break,
+        }
+        cur.bump(1);
+    }
+    (col, alt)
 }
 
 /// Consumes the opening quote or triple quote at the cursor and returns
