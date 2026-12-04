@@ -228,7 +228,7 @@ pub struct Table {
     pub forms: Forms,
     /// Words after which an operand starts, so a Swift `/` after `return`
     /// opens a regex.
-    pub operator_words: &'static [&'static [u8]],
+    pub operand_words: &'static [&'static [u8]],
     /// Prefix that makes the rest of the line a literal (Zig `\\`).
     pub line_literal: Option<&'static [u8]>,
     /// A line starting with `#` is a compiler directive that only a line
@@ -300,7 +300,7 @@ pub const BASE: Table = Table {
     strings: &[],
     char_prefix: None,
     forms: Forms::of(&[]),
-    operator_words: &[],
+    operand_words: &[],
     line_literal: None,
     directives: false,
     copy_data: false,
@@ -526,7 +526,7 @@ impl Scanner<'_, '_, '_, '_> {
         self.run.eat(&mut self.cur, 1);
         let special = &self.special;
         self.cur.eat_while(|b| !special.contains(b));
-        let words = self.table.operator_words;
+        let words = self.table.operand_words;
         let text = self.cur.since(start);
         if self.table.copy_data {
             self.track_copy(text);

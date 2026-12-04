@@ -241,7 +241,7 @@ pub const SWIFT: Table = Table {
         with_interp(quoted(b"\""), SWIFT_HOLE),
     ],
     forms: Forms::of(&[Form::RawHash, Form::Regex]),
-    operator_words: &[
+    operand_words: &[
         b"return", b"case", b"in", b"where", b"if", b"guard", b"while",
         b"throw", b"try", b"await", b"else", b"switch", b"repeat",
     ],
@@ -779,7 +779,7 @@ pub const ANGELSCRIPT: Table = Table {
         quoted(b"'"),
     ],
     forms: Forms::of(&[Form::Regex, Form::Xml]),
-    operator_words: OPERAND_WORDS,
+    operand_words: OPERAND_WORDS,
     directives: true,
     ..C_STYLE
 };
