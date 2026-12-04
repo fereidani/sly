@@ -316,7 +316,7 @@ impl<'a> Script<'a, '_, '_> {
             b'$' if next
                 .is_some_and(|c| c.is_ascii_punctuation() && c != b'{') =>
             {
-                self.code(2, Prev::Operand);
+                self.operand(2);
             }
             _ => self.token(b, next)?,
         }
@@ -361,7 +361,7 @@ impl<'a> Script<'a, '_, '_> {
                     }) =>
             {
                 // A sigil before a punctuation variable, as in `*"` or `@-`.
-                self.code(2, Prev::Operand);
+                self.operand(2);
             }
             b'%' if self.dialect == Dialect::Ruby
                 && self.argument_next()
@@ -374,7 +374,7 @@ impl<'a> Script<'a, '_, '_> {
                 && self.heredoc_next()
                 && self.heredoc()? => {}
             b if is_word_start(b) => self.word()?,
-            b'0'..=b'9' => self.code(1, Prev::Operand),
+            b'0'..=b'9' => self.operand(1),
             b'}' if self.dialect == Dialect::Perl => self.close_brace(),
             b'{' if self.dialect == Dialect::Perl => self.open_brace(),
             b'}' => {
@@ -457,10 +457,14 @@ impl<'a> Script<'a, '_, '_> {
     /// `n` bytes of code that leave the scanner after `prev`.
     fn code(&mut self, n: usize, prev: Prev) {
         self.run.eat(&mut self.cur, n);
-        if prev == Prev::Operand {
-            self.cur.eat_while(is_word_byte);
-        }
         self.prev = prev;
+    }
+
+    /// An operand of `n` bytes and the word bytes that continue it, as in
+    /// the numeral `0x1F` or the Perl `$#array`.
+    fn operand(&mut self, n: usize) {
+        self.code(n, Prev::Operand);
+        self.cur.eat_while(is_word_byte);
     }
 
     /// True where an operand may start, so `/`, `%`, `?` and `<<` open
@@ -645,7 +649,7 @@ impl<'a> Script<'a, '_, '_> {
             return Ok(false);
         }
         self.heredocs.push(label, indent, Closing::Line)?;
-        self.code(from + len + usize::from(quote.is_some()), Prev::Operand);
+        self.operand(from + len + usize::from(quote.is_some()));
         Ok(true)
     }
 

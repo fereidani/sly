@@ -502,6 +502,17 @@ fn ruby_interpolation_in_percent_literals_reads_nested_literals() {
 }
 
 #[test]
+fn ruby_keyword_right_after_a_closing_bracket_is_read() {
+    // `do` opens a block and `if` is a modifier, even without a blank
+    // after `)` or `]`.
+    let src = "foo(1)do |x|\n  x # c\nend\nbar[0]if y # c\n";
+    assert_eq!(
+        squeeze(Lang::Ruby, src),
+        "foo(1)do |x|\nx\nend\nbar[0]if y\n"
+    );
+}
+
+#[test]
 fn ruby_end_marker_with_trailing_blanks_stays_an_identifier() {
     let src = "x = 1\n__END__ \n# c\n";
     assert_eq!(squeeze(Lang::Ruby, src), "x = 1\n__END__ \n");
