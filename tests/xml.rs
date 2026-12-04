@@ -176,6 +176,7 @@ fn entity_values_must_expand_to_balanced_markup() {
         "<!DOCTYPE a [<!ENTITY e \"&f;\"><!ENTITY f \"x\">]><a>&e;</a>"
             .to_owned(),
         "<!DOCTYPE a [<!ENTITY e \"%p;\">]><a>&e;</a>".to_owned(),
+        "<!DOCTYPE a [<!ENTITY e \"<b x='1' x='2'/>\">]><a>&e;</a>".to_owned(),
         format!("<!DOCTYPE a [{lol}]><a>&l11;</a>"),
     ] {
         refused(&src, Anomaly::Malformed);

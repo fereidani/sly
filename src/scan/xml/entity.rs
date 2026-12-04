@@ -142,6 +142,7 @@ impl<'a> Entities<'a> {
     /// instructions end inside it.
     fn check_markup(&self, text: &[u8]) -> Result<(), Anomaly> {
         let mut open: Vec<&[u8]> = Vec::new();
+        let mut attrs = Vec::new();
         let mut at = 0;
         // Every step moves past one piece of markup.
         for _ in 0..=text.len() {
@@ -163,7 +164,7 @@ impl<'a> Entities<'a> {
                 }
                 len
             } else {
-                let (name, len, empty) = self.start_tag(tail)?;
+                let (name, len, empty) = self.start_tag(tail, &mut attrs)?;
                 if !empty {
                     open.push(name);
                 }
@@ -179,16 +180,19 @@ impl<'a> Entities<'a> {
     }
 
     /// The name and length of the start tag at the start of `tail`, and
-    /// whether it is an empty-element tag.
+    /// whether it is an empty-element tag. `attrs` collects the attribute
+    /// names, each of which may occur once.
     fn start_tag<'t>(
         &self,
         tail: &'t [u8],
+        attrs: &mut Vec<&'t [u8]>,
     ) -> Result<(&'t [u8], usize, bool), Anomaly> {
         let body = tail.get(1..).unwrap_or_default();
         let n = name_len(body);
         if n == 0 {
             return Err(Anomaly::Malformed);
         }
+        attrs.clear();
         let mut at = 1 + n;
         // Every step reads an attribute or ends the tag.
         for _ in 0..=tail.len() {
@@ -206,9 +210,15 @@ impl<'a> Entities<'a> {
             let value = value.trim_ascii_start();
             let quoted = quoted_len(value).ok_or(Anomaly::Malformed)?;
             let inner = value.get(1..quoted - 1).unwrap_or_default();
-            if spaces == 0 || attr == 0 || memchr(b'<', inner).is_some() {
+            let name = rest.get(..attr).unwrap_or_default();
+            if spaces == 0
+                || attr == 0
+                || memchr(b'<', inner).is_some()
+                || attrs.contains(&name)
+            {
                 return Err(Anomaly::Malformed);
             }
+            attrs.push(name);
             self.check_value(inner)?;
             at += rest.len() - value.len() + quoted;
         }
