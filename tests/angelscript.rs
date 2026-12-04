@@ -24,6 +24,15 @@ fn actionscript_regexes_and_xml_literals_stay() {
 }
 
 #[test]
+fn actionscript_xml_code_reads_single_quoted_strings() {
+    let src = "var x:XML = <a>{'a{b'} // keep</a>; // c\n";
+    assert_eq!(
+        squeeze(Lang::ActionScript, src),
+        "var x:XML = <a>{'a{b'} // keep</a>;\n"
+    );
+}
+
+#[test]
 fn the_as_extension_means_angelscript() {
     assert_eq!(Lang::from_extension("as"), Some(Lang::AngelScript));
     assert_eq!(Lang::from_name("actionscript"), Some(Lang::ActionScript));

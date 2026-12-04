@@ -83,9 +83,6 @@ impl Scanner<'_, '_, '_, '_> {
         let rest = self.cur.rest();
         let prev = self.cur.prev();
         let start = self.cur.pos();
-        if t.name_quotes && name_quote(rest) {
-            return Ok(false);
-        }
         let mut long = self.cur;
         let end = if t.long_bracket
             && let Some(closed) = long_bracket(&mut long)
@@ -203,17 +200,6 @@ fn opens(s: &Str, rest: &[u8], prev: Option<u8>) -> bool {
         && (s.guard)(rest)
 }
 
-/// Haskell: true if `rest` starts with a `'` before an identifier that
-/// is not a character literal such as `'x'`, as in Template Haskell
-/// `'map` or a promoted constructor `'A`.
-fn name_quote(rest: &[u8]) -> bool {
-    let Some(c) = rest.strip_prefix(b"'").and_then(super::char_at) else {
-        return false;
-    };
-    (c.is_alphabetic() || c == '_')
-        && rest.get(1 + c.len_utf8()) != Some(&b'\'')
-}
-
 /// Lua: skips the long bracket at the cursor, `[` and `level` equals
 /// signs and `[`, through the `]` with as many equals signs and `]` that
 /// closes it. None if no long bracket opens here, else whether it closes.
@@ -278,12 +264,6 @@ fn raw_string(
     close: &[u8],
     t: &Table,
 ) -> Result<Found, Anomaly> {
-    const HOLE: Interp = Interp {
-        open: b"\\(",
-        bracket: b'(',
-        close: b')',
-        format: false,
-    };
     let hashes = trailing(close, |b| b == b'#');
     let mut cur = Cursor::new(rest);
     cur.set(from);
@@ -311,11 +291,7 @@ fn raw_string(
             continue;
         }
         cur.bump(1);
-        let code = Frame::Code {
-            interp: HOLE,
-            depth: 0,
-        };
-        if !skip_frames(&mut cur, t, code)? {
+        if !skip_code(&mut cur, t, Interp::hole(b"\\("))? {
             return Ok(Found::Open);
         }
     }
@@ -498,12 +474,7 @@ fn sigil_body(
     close: u8,
     interp: bool,
 ) -> Result<bool, Anomaly> {
-    const HOLE: Interp = Interp {
-        open: b"#{",
-        bracket: b'{',
-        close: b'}',
-        format: false,
-    };
+    const HOLE: Interp = Interp::hole(b"#{");
     for _ in 0..=cur.remaining() {
         let rest = cur.rest();
         let Some(i) = rest
@@ -522,11 +493,7 @@ fn sigil_body(
             cur.skip_escaped();
         } else if cur.at(HOLE.open) {
             cur.bump(HOLE.open.len());
-            let code = Frame::Code {
-                interp: HOLE,
-                depth: 0,
-            };
-            if !skip_frames(cur, t, code)? {
+            if !skip_code(cur, t, HOLE)? {
                 return Ok(false);
             }
         } else {
@@ -645,6 +612,21 @@ pub fn skip_form(
     let open = t.strings.get(rule).map_or(0, |s| s.open.len());
     cur.bump(open);
     skip_frames(cur, t, Frame::Text(rule))
+}
+
+/// Skips code embedded by `interp`, whose opening is consumed, through
+/// the closer that ends it. Returns false if the input ends first.
+///
+/// # Errors
+///
+/// Fails if strings nest deeper than the fixed stack, or if the dialects
+/// disagree on where a string in the code ends.
+pub(super) fn skip_code(
+    cur: &mut Cursor<'_>,
+    t: &Table,
+    interp: Interp,
+) -> Result<bool, Anomaly> {
+    skip_frames(cur, t, Frame::Code { interp, depth: 0 })
 }
 
 #[derive(Clone, Copy, Debug)]

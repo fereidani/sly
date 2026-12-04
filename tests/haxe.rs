@@ -24,6 +24,17 @@ fn strings_span_lines_and_markup_is_text() {
 }
 
 #[test]
+fn markup_code_reads_haxe_strings() {
+    // `'a{b'` is a Haxe string, so its brace does not open code and the
+    // markup text after the code stays.
+    let src = "var x = <a>{'a{b'} // keep</a>; // c\n";
+    assert_eq!(
+        squeeze(Lang::Haxe, src),
+        "var x = <a>{'a{b'} // keep</a>;\n"
+    );
+}
+
+#[test]
 fn extension_selects_haxe() {
     assert_eq!(Lang::from_extension("hx"), Some(Lang::Haxe));
     assert_eq!(Lang::from_name("hx"), Some(Lang::Haxe));

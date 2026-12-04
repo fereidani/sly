@@ -66,6 +66,26 @@ const fn char_literal() -> Str {
     }
 }
 
+/// A character literal in a language where `'` before a name that does
+/// not form one quotes the name, as in Haskell `'map` or `'A` and Scala 2
+/// `'sym`.
+const fn char_or_name() -> Str {
+    Str {
+        guard: |rest| !name_quote(rest),
+        ..char_literal()
+    }
+}
+
+/// True if `rest` starts with a `'` before a name that is not a character
+/// literal such as `'x'`.
+fn name_quote(rest: &[u8]) -> bool {
+    let Some(c) = rest.strip_prefix(b"'").and_then(super::char_at) else {
+        return false;
+    };
+    (c.is_alphabetic() || c == '_')
+        && rest.get(1 + c.len_utf8()) != Some(&b'\'')
+}
+
 /// A string that may span lines.
 const fn multiline(
     open: &'static [u8],
@@ -103,19 +123,8 @@ const fn counted(s: Str) -> Str {
     Str { counted: true, ..s }
 }
 
-/// Code opened by `open`, counting `bracket` up to the `close` that ends
-/// it.
-const fn hole(open: &'static [u8], bracket: u8, close: u8) -> Interp {
-    Interp {
-        open,
-        bracket,
-        close,
-        format: false,
-    }
-}
-
-const DOLLAR_BRACE: &[Interp] = &[hole(b"${", b'{', b'}')];
-const HASH_BRACE: &[Interp] = &[hole(b"#{", b'{', b'}')];
+const DOLLAR_BRACE: &[Interp] = &[Interp::hole(b"${")];
+const HASH_BRACE: &[Interp] = &[Interp::hole(b"#{")];
 
 /// Documentation if `doc`, else a plain comment.
 const fn doc_if(doc: bool) -> Kind {
@@ -174,7 +183,7 @@ pub const JAVA: Table = Table {
 /// A C# hole, which a format string after a `:` may end.
 const CS_HOLE: &[Interp] = &[Interp {
     format: true,
-    ..hole(b"{", b'{', b'}')
+    ..Interp::hole(b"{")
 }];
 
 pub const CSHARP: Table = Table {
@@ -211,7 +220,7 @@ pub const KOTLIN: Table = Table {
     ..C_STYLE_NESTED
 };
 
-const SWIFT_HOLE: &[Interp] = &[hole(b"\\(", b'(', b')')];
+const SWIFT_HOLE: &[Interp] = &[Interp::hole(b"\\(")];
 
 /// Swift documentation, plus the `SwiftPM` manifest's tools version and
 /// `SwiftLint` switches.
@@ -262,7 +271,7 @@ pub const SCALA: Table = Table {
             DOLLAR_BRACE,
         )),
         with_interp(quoted(b"\""), DOLLAR_BRACE),
-        char_literal(),
+        char_or_name(),
     ],
     layout: Layout::Indented,
     xml: true,
@@ -302,7 +311,7 @@ pub const LUA: Table = Table {
         multiline(b"'", b"'", Escape::Backslash),
         with_interp(
             multiline(b"`", b"`", Escape::Backslash),
-            &[hole(b"{", b'{', b'}')],
+            &[Interp::hole(b"{")],
         ),
     ],
     long_bracket: true,
@@ -377,7 +386,7 @@ pub const HCL: Table = Table {
     block: &[C_BLOCK],
     strings: &[with_interp(
         quoted(b"\""),
-        &[hole(b"${", b'{', b'}'), hole(b"%{", b'{', b'}')],
+        &[Interp::hole(b"${"), Interp::hole(b"%{")],
     )],
     heredoc: true,
     blocks_are_spaces: true,
@@ -398,7 +407,7 @@ pub const R: Table = Table {
     ..BASE
 };
 
-const JULIA_HOLE: &[Interp] = &[hole(b"$(", b'(', b')')];
+const JULIA_HOLE: &[Interp] = &[Interp::hole(b"$(")];
 
 pub const JULIA: Table = Table {
     line: &[HASH],
@@ -439,10 +448,9 @@ pub const HASKELL: Table = Table {
             gaps: true,
             ..quoted(b"\"")
         },
-        char_literal(),
+        char_or_name(),
     ],
     quasi_quote: true,
-    name_quotes: true,
     layout: Layout::Columns,
     kind: |text| {
         if text.starts_with(b"{-#") {
@@ -529,7 +537,7 @@ pub const VB_STRINGS: Table = Table {
     strings: &[
         with_interp(
             multiline(b"$\"", b"\"", Escape::Doubled),
-            &[hole(b"{", b'{', b'}')],
+            &[Interp::hole(b"{")],
         ),
         multiline(b"\"", b"\"", Escape::Doubled),
         Str {
@@ -870,7 +878,7 @@ pub const GML: Table = Table {
                 close: b"\"",
                 ..quoted(b"$\"")
             },
-            &[hole(b"{", b'{', b'}')],
+            &[Interp::hole(b"{")],
         ),
         quoted(b"\""),
         quoted(b"'"),

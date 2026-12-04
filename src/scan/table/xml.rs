@@ -1,11 +1,12 @@
-//! Scala 2 XML literals. A `<` after a space, tab, line feed, `{`, `(`
-//! or `>` and before a name, `!` or `?` starts one; its text is data, so
-//! comment markers and spacing in it must stay. Input that does not
-//! parse as XML, such as `a <b`, is left to the code scanner.
+//! XML literals: Scala 2 XML, `ActionScript` E4X and Haxe markup. A `<`
+//! after a space, tab, line feed, `{`, `(` or `>` and before a name, `!`
+//! or `?` starts one; its text is data, so comment markers and spacing in
+//! it must stay. Input that does not parse as XML, such as `a <b`, is
+//! left to the code scanner.
 
 use memchr::memmem;
 
-use super::{Table, skip_comment};
+use super::{Interp, Table, literal::skip_code};
 use crate::{
     bytes::{leading, run_len},
     cursor::Cursor,
@@ -144,69 +145,14 @@ fn text(rest: &[u8], mut i: usize, t: &Table) -> Option<usize> {
     None
 }
 
-/// End of the Scala code block whose `{` is at `i`. Braces nest, and
-/// strings, character literals and comments are skipped.
-fn code(rest: &[u8], mut i: usize, t: &Table) -> Option<usize> {
-    let mut depth = 0_usize;
-    for _ in 0..rest.len() {
-        let end = past_comment(rest, i, t)?;
-        if end > i {
-            i = end;
-            continue;
-        }
-        match rest.get(i..)? {
-            [b'{', ..] => depth += 1,
-            [b'}', ..] => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(i + 1);
-                }
-            }
-            [b'"', b'"', b'"', tail @ ..] => {
-                i += 3 + memmem::find(tail, b"\"\"\"")? + 2;
-            }
-            [b'"', tail @ ..] => i += 1 + quoted(tail)?,
-            [b'\'', b'\\', tail @ ..] => i += 2 + quoted_char(tail)?,
-            [b'\'', _, b'\'', ..] => i += 2,
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Where code continues after the comment that starts at `i`, or `i` if
-/// none does. None if the comment does not close or its end is unclear,
-/// so the XML is not taken as a literal.
-fn past_comment(rest: &[u8], i: usize, t: &Table) -> Option<usize> {
+/// End of the code block whose `{` is at `i`, read by the rules of `t`.
+/// None if it does not close, or nests too deeply to follow, so the
+/// markup is not taken as a literal.
+fn code(rest: &[u8], i: usize, t: &Table) -> Option<usize> {
     let mut cur = Cursor::new(rest);
-    cur.set(i);
-    match skip_comment(&mut cur, t) {
-        Ok(None) => Some(i),
-        Ok(Some(true)) => Some(cur.pos()),
-        Ok(Some(false)) | Err(_) => None,
-    }
-}
-
-/// Offset of the closing `"` in `tail`, after backslash escapes. A line
-/// break, LF or a lone CR, ends the string unclosed, as in scalac.
-fn quoted(tail: &[u8]) -> Option<usize> {
-    let mut k = 0;
-    for _ in 0..tail.len() {
-        match tail.get(k)? {
-            b'\\' => k += 2,
-            b'"' => return Some(k),
-            b'\n' | b'\r' => return None,
-            _ => k += 1,
-        }
-    }
-    None
-}
-
-/// Offset of the closing `'` of an escaped character literal.
-fn quoted_char(tail: &[u8]) -> Option<usize> {
-    let n = memchr::memchr(b'\'', tail.get(1..)?)?;
-    Some(n + 1)
+    cur.set(i + 1);
+    let closed = skip_code(&mut cur, t, Interp::hole(b"{")).ok()?;
+    closed.then_some(cur.pos())
 }
 
 /// Length of the XML name starting `rest`. Bytes of non-ASCII

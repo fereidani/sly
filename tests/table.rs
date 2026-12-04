@@ -724,6 +724,17 @@ fn scala_xml_code_skips_comments() {
 }
 
 #[test]
+fn scala_symbols_are_not_char_literals() {
+    // `'sym` is a symbol, in code and in XML code alike; `'c'` is a
+    // character.
+    let src = "val x = <b>{'sym} // t</b> // c\nval s = 'sym // c\nval c = '{' // c\n";
+    assert_eq!(
+        squeeze(Lang::Scala, src),
+        "val x = <b>{'sym} // t</b>\nval s = 'sym\nval c = '{'\n"
+    );
+}
+
+#[test]
 fn string_whose_code_runs_past_its_line_is_refused() {
     // Embedded code that never closes would make the rest of the file
     // part of a single-line string.

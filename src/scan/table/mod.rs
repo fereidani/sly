@@ -15,7 +15,7 @@ use memchr::memmem;
 
 use crate::{
     bytes::{leading, trailing},
-    cursor::{Cursor, Run, is_word_byte, utf8_width},
+    cursor::{Cursor, Run, closing_bracket, is_word_byte, utf8_width},
     emit::{Emitter, Gap, Kind},
     scan::Anomaly,
 };
@@ -76,6 +76,23 @@ pub struct Interp {
     /// C#: a `:` outside brackets starts a format string, text up to the
     /// closer, as in `{d:dd//MM}`.
     pub format: bool,
+}
+
+impl Interp {
+    /// Code opened by `open`, whose last byte is the bracket counted
+    /// inside it up to the matching closer.
+    pub const fn hole(open: &'static [u8]) -> Self {
+        let bracket = match open.last() {
+            Some(&b) => b,
+            None => b'{',
+        };
+        Self {
+            open,
+            bracket,
+            close: closing_bracket(bracket),
+            format: false,
+        }
+    }
 }
 
 /// A string or character literal form.
@@ -167,9 +184,6 @@ pub struct Table {
     pub heredoc: bool,
     /// Haskell quasi-quotes, `[name|...|]`.
     pub quasi_quote: bool,
-    /// Haskell: a `'` before a name that does not form a character
-    /// literal, as in `'A` or `'map`, quotes the name.
-    pub name_quotes: bool,
     /// PostgreSQL dollar quotes, `$$...$$` and `$tag$...$tag$`.
     pub dollar_quote: bool,
     /// SQLite and T-SQL `[name]` identifiers, closed on their line.
@@ -243,7 +257,6 @@ pub const BASE: Table = Table {
     tilde_regex: false,
     heredoc: false,
     quasi_quote: false,
-    name_quotes: false,
     dollar_quote: false,
     bracket_names: false,
     xml: false,
