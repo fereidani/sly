@@ -44,6 +44,12 @@ fn doc_comments_precede_declarations() {
 }
 
 #[test]
+fn doc_comment_after_a_byte_order_mark_is_documentation() {
+    let src = "\u{feff}// Package p does x.\npackage p\n";
+    assert_eq!(squeeze_with(Lang::Go, src, DOCS), src);
+}
+
+#[test]
 fn lone_cr_stays_inside_interpreted_literals() {
     let src = "s := \"\r//\"; f(s)\nt := \"a\rb   c\"\nr := '\r'\n";
     assert_eq!(go(src), src);

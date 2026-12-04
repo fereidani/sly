@@ -5,7 +5,7 @@ use memchr::memmem;
 
 use crate::{
     bytes::is_blank,
-    cursor::{ByteSet, Cursor, Run, byte_set},
+    cursor::{BOM, ByteSet, Cursor, Run, byte_set},
     emit::{Emitter, Gap, Kind},
     scan::Anomaly,
 };
@@ -221,9 +221,11 @@ impl Go<'_, '_, '_> {
         }
     }
 
-    /// True if `start` begins a line.
+    /// True if `start` begins a line; a byte order mark before the first
+    /// line takes no column.
     fn column_zero(&self, start: usize) -> bool {
-        start == 0 || self.cur.slice(start - 1, start) == b"\n"
+        let before = self.cur.slice(0, start);
+        before.is_empty() || before == BOM || before.ends_with(b"\n")
     }
 
     /// True for a group of `//` lines at column zero right above a
