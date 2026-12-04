@@ -15,7 +15,7 @@ use memchr::memmem;
 
 use crate::{
     bytes::{leading, trailing},
-    cursor::{Cursor, Run, closing_bracket, is_word_byte, utf8_width},
+    cursor::{ByteSet, Cursor, Run, closing_bracket, is_word_byte, utf8_width},
     emit::{Emitter, Gap, Kind},
     scan::{Anomaly, Lexer, Scan},
 };
@@ -149,6 +149,63 @@ pub enum Layout {
     Columns,
 }
 
+/// A literal form that no string form describes, read where one of its
+/// start bytes is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// Lua `[==[ ... ]==]` strings and `--[[ ... ]]` comments.
+    LongBracket,
+    /// Swift `#"..."#` strings and `#/.../#` regexes.
+    RawHash,
+    /// Elixir `~r/.../` sigils.
+    Sigil,
+    /// Erlang `~s"..."` sigils and triple-quoted sigil bodies.
+    ErlangSigil,
+    /// `/.../` regexes where an operand may start (Swift, `ActionScript`).
+    Regex,
+    /// Haxe `~/.../` regexes.
+    TildeRegex,
+    /// HCL `<<EOT` heredocs.
+    Heredoc,
+    /// Haskell quasi-quotes, `[name|...|]`.
+    QuasiQuote,
+    /// PostgreSQL dollar quotes, `$$...$$` and `$tag$...$tag$`.
+    DollarQuote,
+    /// SQLite and T-SQL `[name]` identifiers, closed on their line.
+    BracketName,
+    /// XML literals, `<a href="x">text {code}</a>`.
+    Xml,
+    /// R `r"(...)"` raw strings.
+    RawR,
+    /// Java: a `\uXXXX` escape stands for its character before lexing,
+    /// so one for a quote or a backslash acts as that byte.
+    UnicodeEscape,
+    /// CSS: unquoted `url(...)` is one token, and a backslash escapes
+    /// the next character or up to six hex digits and one space.
+    Css,
+    /// Sass and Less: a custom property value is copied as written, since
+    /// neither reads `//` in it as a comment the same way.
+    CustomProperty,
+}
+
+impl Form {
+    /// The bytes the form may start with.
+    const fn starts(self) -> &'static [u8] {
+        match self {
+            Self::LongBracket | Self::QuasiQuote | Self::BracketName => b"[",
+            Self::RawHash => b"#",
+            Self::Sigil | Self::ErlangSigil | Self::TildeRegex => b"~",
+            Self::Regex => b"/",
+            Self::Heredoc | Self::Xml => b"<",
+            Self::DollarQuote => b"$",
+            Self::RawR => b"rR",
+            Self::UnicodeEscape => b"\\",
+            Self::Css => b"\\uU",
+            Self::CustomProperty => b"-",
+        }
+    }
+}
+
 /// Outcome of trying a flagged literal form.
 enum Found {
     No,
@@ -160,7 +217,6 @@ enum Found {
 
 /// Lexical description of a language.
 #[derive(Clone, Copy, Debug)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct Table {
     pub line: &'static [Line],
     pub block: &'static [Block],
@@ -168,33 +224,11 @@ pub struct Table {
     /// Byte that turns the next character into a literal: Erlang `$`,
     /// Elixir `?`.
     pub char_prefix: Option<u8>,
-    /// Lua `[==[ ... ]==]` strings and `--[[ ... ]]` comments.
-    pub long_bracket: bool,
-    /// Swift `#"..."#` strings and `#/.../#` regexes.
-    pub raw_hash: bool,
-    /// Elixir `~r/.../` sigils.
-    pub sigils: bool,
-    /// Erlang `~s"..."` sigils and triple-quoted sigil bodies.
-    pub erlang_sigils: bool,
-    /// Swift `/.../` regexes where an operand may start.
-    pub regex: bool,
-    /// Haxe `~/.../` regexes.
-    pub tilde_regex: bool,
-    /// HCL `<<EOT` heredocs.
-    pub heredoc: bool,
-    /// Haskell quasi-quotes, `[name|...|]`.
-    pub quasi_quote: bool,
-    /// PostgreSQL dollar quotes, `$$...$$` and `$tag$...$tag$`.
-    pub dollar_quote: bool,
-    /// SQLite and T-SQL `[name]` identifiers, closed on their line.
-    pub bracket_names: bool,
-    /// Scala 2 XML literals, `<a href="x">text {code}</a>`.
-    pub xml: bool,
+    /// The literal forms beyond `strings` that the language has.
+    pub forms: &'static [Form],
     /// Words after which an operand starts, so a Swift `/` after `return`
     /// opens a regex.
     pub operator_words: &'static [&'static [u8]],
-    /// R `r"(...)"` raw strings.
-    pub r_raw: bool,
     /// Prefix that makes the rest of the line a literal (Zig `\\`).
     pub line_literal: Option<&'static [u8]>,
     /// A line starting with `#` is a compiler directive that only a line
@@ -203,20 +237,9 @@ pub struct Table {
     /// PostgreSQL `COPY ... FROM stdin;` is followed by data rows up to a
     /// line holding `\.`.
     pub copy_data: bool,
-    /// Java: a `\uXXXX` escape stands for its character before lexing,
-    /// so one for a quote or a backslash acts as that byte.
-    pub unicode_escapes: bool,
-    /// CSS: unquoted `url(...)` is one token, and a backslash escapes
-    /// the next character or up to six hex digits and one space.
-    pub css: bool,
-    /// Sass and Less: a custom property value is copied as written, since
-    /// neither reads `//` in it as a comment the same way.
-    pub custom_properties: bool,
-    /// A block comment reads as a space even when it spans lines, so it
-    /// never ends a statement (HCL, Julia).
-    pub blocks_are_spaces: bool,
     /// What every dropped comment becomes, where the language reads a
-    /// comment the same on one line or across several (CSS family).
+    /// comment the same on one line or across several (CSS family, and
+    /// HCL and Julia, whose block comments never end a statement).
     pub comment_gap: Option<Gap>,
     /// Bytes that read differently right after a comment than after a
     /// space or nothing, so a comment before one shrinks to `/**/`.
@@ -243,32 +266,24 @@ pub struct Table {
     pub next_line: fn(&[u8]) -> bool,
 }
 
+impl Table {
+    /// True if the language has the literal form `form`.
+    fn has(&self, form: Form) -> bool {
+        self.forms.contains(&form)
+    }
+}
+
 /// Defaults that language tables override.
 pub const BASE: Table = Table {
     line: &[],
     block: &[],
     strings: &[],
     char_prefix: None,
-    long_bracket: false,
-    raw_hash: false,
-    sigils: false,
-    erlang_sigils: false,
-    regex: false,
-    tilde_regex: false,
-    heredoc: false,
-    quasi_quote: false,
-    dollar_quote: false,
-    bracket_names: false,
-    xml: false,
+    forms: &[],
     operator_words: &[],
-    r_raw: false,
     line_literal: None,
     directives: false,
     copy_data: false,
-    unicode_escapes: false,
-    css: false,
-    custom_properties: false,
-    blocks_are_spaces: false,
     comment_gap: None,
     after_comment: &[],
     layout: Layout::Free,
@@ -314,7 +329,7 @@ pub fn run(
 }
 
 /// Bytes at which a comment, literal or whitespace may start.
-fn special_bytes(t: &Table) -> [bool; 256] {
+fn special_bytes(t: &Table) -> ByteSet {
     let mut special = [false; 256];
     let mut mark = |b: Option<&u8>| {
         if let Some(slot) = b.and_then(|&b| special.get_mut(usize::from(b))) {
@@ -329,31 +344,10 @@ fn special_bytes(t: &Table) -> [bool; 256] {
     t.strings.iter().for_each(|s| mark(s.open.first()));
     mark(t.char_prefix.as_ref());
     mark(t.line_literal.and_then(<[u8]>::first));
-    for (on, b) in [
-        (t.long_bracket, b'['),
-        (t.raw_hash, b'#'),
-        (t.sigils, b'~'),
-        (t.erlang_sigils, b'~'),
-        (t.tilde_regex, b'~'),
-        (t.regex, b'/'),
-        (t.heredoc, b'<'),
-        (t.quasi_quote, b'['),
-        (t.dollar_quote, b'$'),
-        (t.bracket_names, b'['),
-        (t.xml, b'<'),
-        (t.r_raw, b'r'),
-        (t.r_raw, b'R'),
-        (t.css, b'\\'),
-        (t.unicode_escapes, b'\\'),
-        (t.css, b'u'),
-        (t.css, b'U'),
-        (t.custom_properties, b'-'),
-    ] {
-        if on {
-            mark(Some(&b));
-        }
+    for b in t.forms.iter().flat_map(|f| f.starts()) {
+        mark(Some(b));
     }
-    special
+    ByteSet(special)
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -362,7 +356,7 @@ struct Scanner<'a, 'e, 'o, 't> {
     emit: &'e mut Emitter<'o>,
     run: Run,
     table: &'t Table,
-    special: [bool; 256],
+    special: ByteSet,
     /// At the start of a line, before its indentation.
     line_begin: bool,
     /// No token yet on this line.
@@ -463,8 +457,7 @@ impl<'a, 'o> Scan<'a, 'o> for Scanner<'a, '_, 'o, '_> {
                 self.line_begin = true;
                 self.first_on_line = true;
             }
-            _ if self.special.get(usize::from(b)) == Some(&true)
-                && self.marker()? => {}
+            _ if self.special.contains(b) && self.marker()? => {}
             _ => self.code(),
         }
         Ok(())
@@ -502,7 +495,7 @@ impl Scanner<'_, '_, '_, '_> {
 
     /// Plain code up to the next byte that may start something else.
     fn code(&mut self) {
-        if self.table.custom_properties
+        if self.table.has(Form::CustomProperty)
             && self.decl_start
             && let Some(end) = css::custom_property_end(self.cur.rest())
         {
@@ -514,8 +507,7 @@ impl Scanner<'_, '_, '_, '_> {
         (self.line_code, self.gap) = (true, false);
         self.run.eat(&mut self.cur, 1);
         let special = &self.special;
-        self.cur
-            .eat_while(|b| special.get(usize::from(b)) != Some(&true));
+        self.cur.eat_while(|b| !special.contains(b));
         let words = self.table.operator_words;
         let text = self.cur.since(start);
         if self.table.copy_data {
@@ -619,9 +611,7 @@ impl Scanner<'_, '_, '_, '_> {
                 Gap::Empty
             }
             Some(gap) => gap,
-            None if text.contains(&b'\n') && !self.table.blocks_are_spaces => {
-                Gap::Newline
-            }
+            None if text.contains(&b'\n') => Gap::Newline,
             None => Gap::Space,
         };
         self.emit.comment(text, (self.table.kind)(text), gap);
@@ -634,7 +624,7 @@ impl Scanner<'_, '_, '_, '_> {
         let start = self.cur.pos();
         self.cur.set(end);
         let text = self.cur.since(start);
-        if self.table.css && text.first() == Some(&b'\\') {
+        if self.table.has(Form::Css) && text.first() == Some(&b'\\') {
             self.css_escape(text);
         } else {
             self.emit.literal(text);
@@ -755,7 +745,7 @@ fn skip_comment(
     for line in t.line {
         if line_starts(line, rest, before)? {
             cur.bump(line.marker.len());
-            let closed = if t.long_bracket
+            let closed = if t.has(Form::LongBracket)
                 && let Some(closed) = literal::long_bracket(cur)
             {
                 closed

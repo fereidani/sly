@@ -5,7 +5,8 @@
 use memchr::{memchr, memchr2, memmem};
 
 use super::{
-    CopyState, Escape, Found, Interp, Scanner, Str, Table, css, first_line,
+    CopyState, Escape, Form, Found, Interp, Scanner, Str, Table, css,
+    first_line,
 };
 use crate::{
     bytes::{is_blank, leading, run_len, trailing, trim_end},
@@ -87,7 +88,7 @@ impl Scanner<'_, '_, '_, '_> {
         let prev = self.cur.prev();
         let start = self.cur.pos();
         let mut long = self.cur;
-        let end = if t.long_bracket
+        let end = if t.has(Form::LongBracket)
             && let Some(closed) = long_bracket(&mut long)
         {
             if !closed {
@@ -115,7 +116,7 @@ impl Scanner<'_, '_, '_, '_> {
             // The rows start inside the literal.
             return Err(Anomaly::AmbiguousLiteral);
         }
-        if t.xml
+        if t.has(Form::Xml)
             && end.is_some()
             && rest.first() == Some(&b'<')
             && prev.is_some_and(|b| b.is_ascii_whitespace())
@@ -137,34 +138,40 @@ impl Scanner<'_, '_, '_, '_> {
         prev: Option<u8>,
     ) -> Result<Option<usize>, Anomaly> {
         let t = self.table;
-        let after_word = prev.is_some_and(is_word_byte);
-        let found = match rest.first() {
-            Some(b'#') if t.raw_hash => raw_hash(rest, t)?,
-            Some(b'r' | b'R') if t.r_raw && !after_word => r_raw(rest)?,
-            Some(b'~') if t.sigils => sigil(rest, t)?,
-            Some(b'~') if t.erlang_sigils => erlang_sigil(rest),
-            Some(b'~') if t.tilde_regex => tilde_regex(rest),
-            Some(b'<') if t.heredoc => heredoc(rest),
-            Some(b'[') if t.quasi_quote => quasi_quote(rest),
-            Some(b'$') if t.dollar_quote && !after_word => dollar_quote(rest),
-            Some(b'[') if t.bracket_names => bracket_name(rest),
-            Some(b'<') if t.xml && super::xml::may_follow(prev) => {
-                return Ok(super::xml::literal(rest, t));
-            }
-            Some(b'/') if t.regex && !self.operand => regex(rest),
-            Some(b'u' | b'U' | b'\\') if t.css => css::form(rest, prev),
-            Some(b'\\') if t.unicode_escapes => quote_in_code(rest),
-            Some(&b) if t.char_prefix == Some(b) && !after_word => {
-                return Ok(Some(char_len(rest)));
-            }
-            _ => return Ok(None),
+        let Some(&b) = rest.first() else {
+            return Ok(None);
         };
-        match found {
-            Found::No => Ok(None),
-            Found::Open => Err(Anomaly::UnterminatedLiteral),
-            Found::Ambiguous => Err(Anomaly::AmbiguousLiteral),
-            Found::Len(n) => Ok(Some(n)),
+        let after_word = prev.is_some_and(is_word_byte);
+        for &form in t.forms.iter().filter(|f| f.starts().contains(&b)) {
+            let found = match form {
+                Form::RawHash => raw_hash(rest, t)?,
+                Form::RawR if !after_word => r_raw(rest)?,
+                Form::Sigil => sigil(rest, t)?,
+                Form::ErlangSigil => erlang_sigil(rest),
+                Form::TildeRegex => tilde_regex(rest),
+                Form::Heredoc => heredoc(rest),
+                Form::QuasiQuote => quasi_quote(rest),
+                Form::DollarQuote if !after_word => dollar_quote(rest),
+                Form::BracketName => bracket_name(rest),
+                Form::Xml if super::xml::may_follow(prev) => {
+                    return Ok(super::xml::literal(rest, t));
+                }
+                Form::Regex if !self.operand => regex(rest),
+                Form::Css => css::form(rest, prev),
+                Form::UnicodeEscape => quote_in_code(rest),
+                // Long brackets and custom properties are read before any
+                // other literal, and a form whose condition fails leaves
+                // the byte to the others.
+                _ => continue,
+            };
+            return match found {
+                Found::No => Ok(None),
+                Found::Open => Err(Anomaly::UnterminatedLiteral),
+                Found::Ambiguous => Err(Anomaly::AmbiguousLiteral),
+                Found::Len(n) => Ok(Some(n)),
+            };
         }
+        Ok((t.char_prefix == Some(b) && !after_word).then(|| char_len(rest)))
     }
 
     /// Scans string form `i`, which is `rule`, from its opening and
@@ -654,7 +661,7 @@ fn text(
     }
     match here.first() {
         Some(b'\\') if backslash => {
-            match unicode_escape(here).filter(|_| t.unicode_escapes) {
+            match unicode_escape(here).filter(|_| t.has(Form::UnicodeEscape)) {
                 Some((len, ch)) => unicode_char(cur, rule, len, ch),
                 None => escape(cur, rule),
             }
