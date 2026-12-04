@@ -533,20 +533,21 @@ impl Scanner<'_, '_, '_, '_> {
     /// Tries every comment and literal form at the cursor. Returns false
     /// if none starts here.
     fn marker(&mut self) -> Result<bool, Anomaly> {
-        let rest = self.cur.rest();
-        if let Some(block) =
-            self.table.block.iter().find(|b| rest.starts_with(b.open))
+        let start = self.cur.pos();
+        if let Some((comment, closed)) =
+            skip_comment(&mut self.cur, self.table)?
         {
-            self.block_comment(*block)?;
+            self.run.flush_until(&self.cur, start, self.emit);
+            if !closed {
+                return Err(Anomaly::UnterminatedComment);
+            }
+            match comment {
+                Comment::Line => self.line_comment(start)?,
+                Comment::Block => self.block_comment(start)?,
+            }
             return Ok(true);
         }
-        let before = self.cur.slice(0, self.cur.pos());
-        for line in self.table.line {
-            if line_starts(line, rest, before)? {
-                self.line_comment(*line)?;
-                return Ok(true);
-            }
-        }
+        let rest = self.cur.rest();
         if let Some(prefix) = self.table.line_literal
             && rest.starts_with(prefix)
         {
@@ -566,19 +567,8 @@ impl Scanner<'_, '_, '_, '_> {
         self.literal()
     }
 
-    fn line_comment(&mut self, line: Line) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
-        let start = self.cur.pos();
-        self.cur.bump(line.marker.len());
-        if self.table.long_bracket
-            && let Some(closed) = literal::long_bracket(&mut self.cur)
-        {
-            if !closed {
-                return Err(Anomaly::UnterminatedComment);
-            }
-        } else {
-            self.cur.set(self.cur.line_end(true));
-        }
+    /// The line comment from `start` to the cursor.
+    fn line_comment(&mut self, start: usize) -> Result<(), Anomaly> {
         let text = self.cur.since(start);
         if !self.statement_start && (self.table.dialect_line)(text) {
             if literal::leaves_open(text) {
@@ -594,13 +584,8 @@ impl Scanner<'_, '_, '_, '_> {
         Ok(())
     }
 
-    fn block_comment(&mut self, block: Block) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
-        let start = self.cur.pos();
-        self.cur.bump(block.open.len());
-        if !skip_block(&mut self.cur, block)? {
-            return Err(Anomaly::UnterminatedComment);
-        }
+    /// The block comment from `start` to the cursor.
+    fn block_comment(&mut self, start: usize) -> Result<(), Anomaly> {
         let text = self.cur.since(start);
         if self.copy == CopyState::Rows
             && text.iter().any(|&b| b == b'\n' || b == b'\r')
@@ -746,23 +731,39 @@ fn char_before(bytes: &[u8]) -> Option<char> {
     char_at(bytes.get(start..)?)
 }
 
-/// Skips the comment that starts at the cursor, if one does, for code
-/// embedded in a literal, which keeps it. Returns whether the comment
-/// closes, or None if none starts here.
+/// The kind of a comment.
+#[derive(Clone, Copy, Debug)]
+enum Comment {
+    Line,
+    Block,
+}
+
+/// Skips the comment that starts at the cursor, if one does: a block
+/// comment, or a line comment, which a Lua long bracket may extend over
+/// lines. Returns its kind and whether it closes, or None if none starts
+/// here.
 fn skip_comment(
     cur: &mut Cursor<'_>,
     t: &Table,
-) -> Result<Option<bool>, Anomaly> {
+) -> Result<Option<(Comment, bool)>, Anomaly> {
     let rest = cur.rest();
     if let Some(block) = t.block.iter().find(|b| rest.starts_with(b.open)) {
         cur.bump(block.open.len());
-        return skip_block(cur, *block).map(Some);
+        return Ok(Some((Comment::Block, skip_block(cur, *block)?)));
     }
     let before = cur.slice(0, cur.pos());
     for line in t.line {
         if line_starts(line, rest, before)? {
-            cur.set(cur.line_end(true));
-            return Ok(Some(true));
+            cur.bump(line.marker.len());
+            let closed = if t.long_bracket
+                && let Some(closed) = literal::long_bracket(cur)
+            {
+                closed
+            } else {
+                cur.set(cur.line_end(true));
+                true
+            };
+            return Ok(Some((Comment::Line, closed)));
         }
     }
     Ok(None)

@@ -27,3 +27,9 @@ fn extension_selects_luau() {
     assert_eq!(Lang::from_extension("luau"), Some(Lang::Luau));
     assert_eq!(Lang::from_extension("rockspec"), Some(Lang::Lua));
 }
+
+#[test]
+fn long_bracket_comment_in_interpolated_code_may_hold_braces() {
+    let src = "local s = `a{ --[[ } ]] 1 }b` -- c\n";
+    assert_eq!(squeeze(Lang::Luau, src), "local s = `a{ --[[ } ]] 1 }b`\n");
+}

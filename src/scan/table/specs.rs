@@ -727,8 +727,8 @@ fn pascal_unit(src: &[u8]) -> Result<(), Anomaly> {
     for _ in 0..src.len() {
         cur.eat_while(|b| b.is_ascii_whitespace());
         match super::skip_comment(&mut cur, &PASCAL)? {
-            Some(true) => {}
-            Some(false) => return Err(Anomaly::UnterminatedComment),
+            Some((_, true)) => {}
+            Some((_, false)) => return Err(Anomaly::UnterminatedComment),
             None => break,
         }
     }

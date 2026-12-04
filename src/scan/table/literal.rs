@@ -885,8 +885,8 @@ fn code(cur: &mut Cursor<'_>, t: &Table, interp: Interp, depth: u32) -> Step {
         return Step::Pop;
     }
     match super::skip_comment(cur, t) {
-        Ok(Some(true)) => return Step::Stay,
-        Ok(Some(false)) => return Step::Open,
+        Ok(Some((_, true))) => return Step::Stay,
+        Ok(Some((_, false))) => return Step::Open,
         Ok(None) => {}
         Err(_) => return Step::Ambiguous,
     }
