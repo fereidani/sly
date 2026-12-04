@@ -34,18 +34,6 @@ const UNSURE: [&[u8]; 13] = [
     b"plaintext",
 ];
 
-/// HTML elements whose body is text up to their end tag.
-const HTML_RAW: [&[u8]; 8] = [
-    b"style",
-    b"textarea",
-    b"title",
-    b"xmp",
-    b"iframe",
-    b"noembed",
-    b"noframes",
-    b"noscript",
-];
-
 /// Offset of the end tag that closes the `name` element whose body
 /// starts `rest`, or `None` if it may not close before the end.
 pub(super) fn end_at(
@@ -151,7 +139,8 @@ impl Pre {
                 Some(script_end_at(body, &mut Escape::Data)?)
             }
             Dialect::Html if UNSURE.iter().any(|n| is(n)) => return None,
-            Dialect::Html if HTML_RAW.iter().any(|n| is(n)) => {
+            // `pre`, `listing`, `script` and `plaintext` are handled above.
+            Dialect::Html if super::RAW.iter().any(|n| is(n)) => {
                 Some(close_at(body, name, Dialect::Html, true)?)
             }
             Dialect::Vue if is(b"script") || is(b"style") => {

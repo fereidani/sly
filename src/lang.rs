@@ -803,101 +803,46 @@ const NOT_DOCKERFILE: &[&str] = &[
     "diff",
 ];
 
-/// Names accepted by [`Lang::from_name`] besides the canonical ones.
+/// Names accepted by [`Lang::from_name`] besides the canonical ones and
+/// the extensions.
 const ALIASES: &[(&str, Lang)] = &[
-    ("rs", Lang::Rust),
-    ("c++", Lang::Cpp),
-    ("cxx", Lang::Cpp),
     ("objective-c", Lang::ObjC),
     ("golang", Lang::Go),
-    ("py", Lang::Python),
     ("python3", Lang::Python),
     ("javascript", Lang::Js),
-    ("jsx", Lang::Js),
     ("node", Lang::Js),
     ("typescript", Lang::Ts),
-    ("mts", Lang::Ts),
-    ("cts", Lang::Ts),
     ("c#", Lang::CSharp),
-    ("cs", Lang::CSharp),
-    ("kt", Lang::Kotlin),
-    ("sol", Lang::Solidity),
     ("terraform", Lang::Hcl),
-    ("tf", Lang::Hcl),
-    ("jl", Lang::Julia),
-    ("hs", Lang::Haskell),
-    ("ex", Lang::Elixir),
-    ("erl", Lang::Erlang),
-    ("rb", Lang::Ruby),
-    ("pl", Lang::Perl),
-    ("sh", Lang::Shell),
-    ("bash", Lang::Shell),
-    ("zsh", Lang::Shell),
     ("docker", Lang::Dockerfile),
     ("containerfile", Lang::Dockerfile),
-    ("yml", Lang::Yaml),
-    ("htm", Lang::Html),
     ("gas", Lang::Asm),
-    ("s", Lang::Asm),
     ("plan9", Lang::GoAsm),
     ("yasm", Lang::Nasm),
-    ("xsd", Lang::Xml),
-    ("xsl", Lang::Xml),
-    ("xslt", Lang::Xml),
-    ("svg", Lang::Xml),
-    ("plist", Lang::Xml),
     ("makefile", Lang::Make),
-    ("mk", Lang::Make),
-    ("f90", Lang::Fortran),
-    ("f95", Lang::Fortran),
-    ("f03", Lang::Fortran),
-    ("f08", Lang::Fortran),
-    ("f77", Lang::FortranFixed),
-    ("for", Lang::FortranFixed),
-    ("ml", Lang::OCaml),
     ("f#", Lang::FSharp),
-    ("fs", Lang::FSharp),
-    ("ps1", Lang::PowerShell),
     ("pwsh", Lang::PowerShell),
     ("posh", Lang::PowerShell),
     ("common-lisp", Lang::Lisp),
     ("commonlisp", Lang::Lisp),
-    ("cl", Lang::Lisp),
-    ("scm", Lang::Scheme),
     ("racket", Lang::Scheme),
-    ("rkt", Lang::Scheme),
     ("emacs-lisp", Lang::Elisp),
-    ("el", Lang::Elisp),
-    ("clj", Lang::Clojure),
-    ("cljs", Lang::Clojure),
     ("clojurescript", Lang::Clojure),
-    ("edn", Lang::Clojure),
-    ("cg", Lang::Hlsl),
     ("msl", Lang::Metal),
     ("webgpu", Lang::Wgsl),
     ("starlark", Lang::Python),
-    ("bazel", Lang::Python),
     ("unity-shader", Lang::ShaderLab),
     ("godot-shader", Lang::GodotShader),
-    ("gd", Lang::GdScript),
     ("godot-resource", Lang::GodotResource),
-    ("tscn", Lang::GodotResource),
-    ("tres", Lang::GodotResource),
     ("delphi", Lang::Pascal),
     ("objectpascal", Lang::Pascal),
     ("freepascal", Lang::Pascal),
-    ("pas", Lang::Pascal),
     ("vbnet", Lang::VisualBasic),
     ("vb.net", Lang::VisualBasic),
     ("visualbasic", Lang::VisualBasic),
     ("vb6", Lang::Vba),
-    ("vbs", Lang::VbScript),
-    ("as", Lang::AngelScript),
     ("as3", Lang::ActionScript),
-    ("hx", Lang::Haxe),
     ("gamemaker", Lang::Gml),
-    ("bat", Lang::Batch),
-    ("cmd", Lang::Batch),
     ("batchfile", Lang::Batch),
     ("dosbatch", Lang::Batch),
 ];
@@ -958,7 +903,8 @@ impl Lang {
         self.info().tight_safe
     }
 
-    /// Looks up a language by canonical name or alias, ignoring case.
+    /// Looks up a language by canonical name, alias or extension, ignoring
+    /// case.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         let name = name.to_ascii_lowercase();
@@ -966,6 +912,7 @@ impl Lang {
             .into_iter()
             .find(|lang| lang.name() == name)
             .or_else(|| lookup(ALIASES, &name))
+            .or_else(|| lookup(EXTENSIONS, &name))
     }
 
     /// Looks up the default language for a file extension without the dot.
