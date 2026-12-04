@@ -10,6 +10,7 @@ use super::{Interp, Table, literal::skip_code};
 use crate::{
     bytes::{leading, run_len},
     cursor::Cursor,
+    scan::xml::lex::quoted_len,
     stack::Stack,
 };
 
@@ -115,10 +116,7 @@ fn attribute(rest: &[u8], t: &Table) -> Option<usize> {
     j += 1;
     j += blank(j);
     match rest.get(j)? {
-        &q @ (b'"' | b'\'') => {
-            let n = memchr::memchr(q, rest.get(j + 1..)?)?;
-            Some(j + n + 2)
-        }
+        b'"' | b'\'' => Some(j + quoted_len(rest.get(j..)?)?),
         b'{' => code(rest, j, t),
         _ => None,
     }

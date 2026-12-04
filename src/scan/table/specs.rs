@@ -5,7 +5,7 @@ use super::{
     literal::unicode_escape,
 };
 use crate::{
-    bytes::{has_lone_cr, leading, strip_word},
+    bytes::{has_lone_cr, has_unicode_break, leading, strip_word},
     cursor::{BOM, Cursor, is_word_byte, is_word_start},
     emit::{Gap, Kind},
     scan::{Anomaly, is_doc_comment},
@@ -596,12 +596,7 @@ pub const WGSL: Table = Table {
 /// U+2028 or U+2029, which the table scanner reads within the line, so a
 /// file holding one is refused.
 fn wgsl_breaks(src: &[u8]) -> Result<(), Anomaly> {
-    let unicode = [&b"\xC2\x85"[..], b"\xE2\x80\xA8", b"\xE2\x80\xA9"];
-    if memchr::memchr2(0x0B, 0x0C, src).is_some()
-        || unicode
-            .iter()
-            .any(|b| memchr::memmem::find(src, b).is_some())
-    {
+    if memchr::memchr2(0x0B, 0x0C, src).is_some() || has_unicode_break(src) {
         return Err(Anomaly::AmbiguousComment);
     }
     Ok(())

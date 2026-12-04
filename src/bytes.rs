@@ -1,6 +1,6 @@
 //! Byte-slice helpers that the scanners and the emitter share.
 
-use memchr::memchr_iter;
+use memchr::{memchr_iter, memmem};
 
 use crate::cursor::is_word_byte;
 
@@ -53,4 +53,12 @@ pub fn ends_with_word(text: &[u8], word: &[u8]) -> bool {
 /// whitespace or part of a token.
 pub fn has_lone_cr(text: &[u8]) -> bool {
     memchr_iter(b'\r', text).any(|i| text.get(i + 1) != Some(&b'\n'))
+}
+
+/// True if `text` holds U+0085, U+2028 or U+2029, which some languages
+/// end lines at.
+pub fn has_unicode_break(text: &[u8]) -> bool {
+    [&b"\xC2\x85"[..], b"\xE2\x80\xA8", b"\xE2\x80\xA9"]
+        .iter()
+        .any(|b| memmem::find(text, b).is_some())
 }

@@ -102,8 +102,6 @@ pub fn reference(rest: &[u8]) -> Result<(Reference<'_>, usize), Anomaly> {
     }
 }
 
-/// The value of the digits in `digits`, or `None` if there are none, one
-/// is not a digit, or the value is beyond Unicode.
 /// The code point that `num`, a character reference between `&#` and
 /// `;`, names: decimal, or hexadecimal after `x`.
 pub fn char_number(num: &[u8]) -> Option<u32> {
@@ -111,6 +109,8 @@ pub fn char_number(num: &[u8]) -> Option<u32> {
         .map_or_else(|| number(num, 10), |hex| number(hex, 16))
 }
 
+/// The value of the digits in `digits`, or `None` if there are none, one
+/// is not a digit, or the value is beyond Unicode.
 fn number(digits: &[u8], radix: u32) -> Option<u32> {
     if digits.is_empty() {
         return None;
@@ -206,16 +206,19 @@ pub fn quoted_len(rest: &[u8]) -> Option<usize> {
     memchr(quote, body).map(|i| i + 2)
 }
 
+/// The text inside the quoted literal at the start of `rest`, and the
+/// length of the literal with its quotes.
+pub fn quoted_value(rest: &[u8]) -> Option<(&[u8], usize)> {
+    let len = quoted_len(rest)?;
+    Some((rest.get(1..len - 1)?, len))
+}
+
 /// The value of the pseudo-attribute `name` in the XML declaration `decl`.
 pub fn pseudo_attribute<'a>(decl: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
     let at = memmem::find(decl, name)?;
     let rest = decl.get(at + name.len()..)?.trim_ascii_start();
     let rest = rest.strip_prefix(b"=")?.trim_ascii_start();
-    let (&quote, value) = rest.split_first()?;
-    if quote != b'"' && quote != b'\'' {
-        return None;
-    }
-    value.get(..memchr(quote, value)?)
+    quoted_value(rest).map(|(value, _)| value)
 }
 
 /// Checks that `src` holds only characters XML allows: no control bytes

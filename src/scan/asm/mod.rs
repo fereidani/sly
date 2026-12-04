@@ -351,15 +351,14 @@ impl<'a> Asm<'a, '_, '_> {
             self.emit.comment(text, Kind::Plain, Gap::Space);
             return Ok(());
         };
+        self.line = start + last_break + 1;
         if self.code && self.code_follows() {
             self.emit.literal(text);
             self.wrote();
-            self.line = start + last_break + 1;
-            return Ok(());
+        } else {
+            self.emit.comment(text, Kind::Plain, Gap::Newline);
+            self.code = false;
         }
-        self.emit.comment(text, Kind::Plain, Gap::Newline);
-        self.line = start + last_break + 1;
-        self.code = false;
         Ok(())
     }
 

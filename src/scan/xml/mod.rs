@@ -13,7 +13,7 @@
 
 mod dtd;
 mod entity;
-mod lex;
+pub(super) mod lex;
 
 use memchr::{memchr, memmem};
 
@@ -22,7 +22,7 @@ use self::{
     lex::{
         Reference, cdata_len, check_chars, comment_len, declaration_len,
         is_name_start, is_space, name_len, pi_len, pseudo_attribute,
-        quoted_len, references,
+        quoted_value, references,
     },
 };
 use crate::{
@@ -252,8 +252,7 @@ impl<'a> Scanner<'a, '_, '_> {
         self.word(1);
         self.gap(false);
         let rest = self.cur.rest();
-        let len = quoted_len(rest).ok_or(Anomaly::Malformed)?;
-        let value = rest.get(1..len - 1).unwrap_or_default();
+        let (value, len) = quoted_value(rest).ok_or(Anomaly::Malformed)?;
         if memchr(b'<', value).is_some() {
             return Err(Anomaly::Malformed);
         }

@@ -278,7 +278,8 @@ impl Rust<'_, '_, '_> {
     /// proc macros can see. Whitespace and comments may come between.
     fn macro_call(&mut self, start: usize) {
         let rest = self.cur.rest();
-        // Only whitespace or a comment may come before the `!`.
+        // Checked first since most words name no macro: only whitespace or
+        // a comment may come between a name and its `!`.
         if !matches!(rest.first(), Some(b'!' | b'/')) && space_width(rest) == 0
         {
             return;

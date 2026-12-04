@@ -15,7 +15,7 @@
 use memchr::{memchr, memchr2};
 
 use crate::{
-    bytes::{is_blank, leading, trim_end},
+    bytes::{has_unicode_break, is_blank, leading, trim_end},
     cursor::{Cursor, Run, is_word_byte, is_word_start},
     emit::{Emitter, Gap, Kind},
     scan::{
@@ -118,12 +118,7 @@ pub fn run(
     emit: &mut Emitter<'_>,
 ) -> Result<(), Anomaly> {
     // VB.NET also ends lines at U+0085, U+2028 and U+2029.
-    let breaks = [&b"\xC2\x85"[..], b"\xE2\x80\xA8", b"\xE2\x80\xA9"];
-    if dialect == Dialect::Net
-        && breaks
-            .iter()
-            .any(|b| memchr::memmem::find(src, b).is_some())
-    {
+    if dialect == Dialect::Net && has_unicode_break(src) {
         return Err(Anomaly::AmbiguousComment);
     }
     let mut vb = Basic {
@@ -230,9 +225,7 @@ impl Basic<'_, '_, '_> {
         for _ in 0..=self.cur.remaining() {
             self.cur.set(self.cur.line_end(true));
             let line = trim_end(self.cur.since(start), is_blank);
-            let continued = line.ends_with(b"_")
-                && line.len() >= 2
-                && line.get(line.len() - 2).is_some_and(|&b| is_blank(b));
+            let continued = matches!(line, [.., b' ' | b'\t', b'_']);
             if self.dialect == Dialect::Net
                 || !continued
                 || !self.cur.eat_line_break(true)

@@ -9,7 +9,7 @@ use memchr::memchr;
 
 use super::lex::{
     Reference, cdata_len, char_number, comment_len, is_space, name_len, pi_len,
-    quoted_len, references,
+    quoted_value, references,
 };
 use crate::{
     bytes::{leading, run_len},
@@ -195,8 +195,8 @@ impl<'a> Entities<'a> {
             let eq = rest.get(attr..).unwrap_or_default().trim_ascii_start();
             let value = eq.strip_prefix(b"=").ok_or(Anomaly::Malformed)?;
             let value = value.trim_ascii_start();
-            let quoted = quoted_len(value).ok_or(Anomaly::Malformed)?;
-            let inner = value.get(1..quoted - 1).unwrap_or_default();
+            let (inner, quoted) =
+                quoted_value(value).ok_or(Anomaly::Malformed)?;
             let name = rest.get(..attr).unwrap_or_default();
             if spaces == 0
                 || attr == 0

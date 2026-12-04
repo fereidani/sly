@@ -12,7 +12,7 @@ use memchr::memmem;
 use super::{
     Scanner,
     entity::Entities,
-    lex::{is_space, name_len, quoted_len},
+    lex::{is_space, name_len, quoted_len, quoted_value},
 };
 use crate::{
     bytes::{leading, trim_start},
@@ -189,10 +189,9 @@ impl<'a> Scanner<'a, '_, '_> {
         let len = name_len(body);
         let name = body.get(..len).unwrap_or_default();
         let value = body.get(len..).unwrap_or_default().trim_ascii_start();
-        let Some(quoted) = quoted_len(value) else {
+        let Some((inner, _)) = quoted_value(value) else {
             return Ok(());
         };
-        let inner = value.get(1..quoted - 1).unwrap_or_default();
         if len == 0 || self.declared.parameters {
             return Ok(());
         }
