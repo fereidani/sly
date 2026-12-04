@@ -1,8 +1,8 @@
 //! Lexical tables for the languages the table scanner handles.
 
 use super::{
-    BASE, Block, Escape, Form, Interp, Layout, Line, Nesting, Str, Table,
-    literal::unicode_escape,
+    BASE, Block, Escape, Form, Forms, Interp, Layout, Line, Nesting, Str,
+    Table, literal::unicode_escape,
 };
 use crate::{
     bytes::{has_lone_cr, has_unicode_break, leading, strip_word},
@@ -171,7 +171,7 @@ pub const JAVA: Table = Table {
         quoted(b"\""),
         char_literal(),
     ],
-    forms: &[Form::UnicodeEscape],
+    forms: Forms::of(&[Form::UnicodeEscape]),
     keep: java_unicode_escape,
     ..C_STYLE
 };
@@ -240,7 +240,7 @@ pub const SWIFT: Table = Table {
         ),
         with_interp(quoted(b"\""), SWIFT_HOLE),
     ],
-    forms: &[Form::RawHash, Form::Regex],
+    forms: Forms::of(&[Form::RawHash, Form::Regex]),
     operator_words: &[
         b"return", b"case", b"in", b"where", b"if", b"guard", b"while",
         b"throw", b"try", b"await", b"else", b"switch", b"repeat",
@@ -269,7 +269,7 @@ pub const SCALA: Table = Table {
         char_or_name(),
     ],
     layout: Layout::Indented,
-    forms: &[Form::Xml],
+    forms: Forms::of(&[Form::Xml]),
     kind: scala_kind,
     ..C_STYLE_NESTED
 };
@@ -309,7 +309,7 @@ pub const LUA: Table = Table {
             &[Interp::hole(b"{")],
         ),
     ],
-    forms: &[Form::LongBracket],
+    forms: Forms::of(&[Form::LongBracket]),
     kind: lua_kind,
     ..BASE
 };
@@ -368,7 +368,7 @@ pub const SQL: Table = Table {
         },
     ],
     line_literal: Some(b"\\"),
-    forms: &[Form::DollarQuote, Form::BracketName],
+    forms: Forms::of(&[Form::DollarQuote, Form::BracketName]),
     copy_data: true,
     keep: sql_hint,
     dialect_line: sql_dialect_line,
@@ -382,7 +382,7 @@ pub const HCL: Table = Table {
         quoted(b"\""),
         &[Interp::hole(b"${"), Interp::hole(b"%{")],
     )],
-    forms: &[Form::Heredoc],
+    forms: Forms::of(&[Form::Heredoc]),
     comment_gap: Some(Gap::Space),
     ..BASE
 };
@@ -396,7 +396,7 @@ pub const R: Table = Table {
         // A user operator such as `%#%` runs to the next `%` on its line.
         raw(b"%", b"%"),
     ],
-    forms: &[Form::RawR],
+    forms: Forms::of(&[Form::RawR]),
     kind: |text| doc_if(text.starts_with(b"#'")),
     ..BASE
 };
@@ -444,7 +444,7 @@ pub const HASKELL: Table = Table {
         },
         char_or_name(),
     ],
-    forms: &[Form::QuasiQuote],
+    forms: Forms::of(&[Form::QuasiQuote]),
     layout: Layout::Columns,
     kind: |text| {
         if text.starts_with(b"{-#") {
@@ -476,7 +476,7 @@ pub const ELIXIR: Table = Table {
         with_interp(multiline(b"'", b"'", Escape::Backslash), HASH_BRACE),
     ],
     char_prefix: Some(b'?'),
-    forms: &[Form::Sigil],
+    forms: Forms::of(&[Form::Sigil]),
     ..BASE
 };
 
@@ -491,7 +491,7 @@ pub const ERLANG: Table = Table {
         multiline(b"'", b"'", Escape::Backslash),
     ],
     char_prefix: Some(b'$'),
-    forms: &[Form::ErlangSigil],
+    forms: Forms::of(&[Form::ErlangSigil]),
     ..BASE
 };
 
@@ -543,7 +543,7 @@ fn css_kind(text: &[u8]) -> Kind {
 pub const CSS: Table = Table {
     block: &[C_BLOCK],
     strings: &[quoted(b"\""), quoted(b"'")],
-    forms: &[Form::Css],
+    forms: Forms::of(&[Form::Css]),
     comment_gap: Some(Gap::Apart),
     kind: css_kind,
     ..BASE
@@ -558,7 +558,7 @@ pub const SCSS: Table = Table {
         with_interp(quoted(b"\""), HASH_BRACE),
         with_interp(quoted(b"'"), HASH_BRACE),
     ],
-    forms: &[Form::Css, Form::CustomProperty],
+    forms: Forms::of(&[Form::Css, Form::CustomProperty]),
     comment_gap: Some(Gap::Space),
     after_comment: b"-+",
     kind: css_kind,
@@ -575,7 +575,7 @@ pub const LESS: Table = Table {
         quoted(b"'"),
         multiline(b"`", b"`", Escape::Backslash),
     ],
-    forms: &[Form::Css, Form::CustomProperty],
+    forms: Forms::of(&[Form::Css, Form::CustomProperty]),
     comment_gap: Some(Gap::Apart),
     after_comment: b"-+(",
     kind: css_kind,
@@ -778,7 +778,7 @@ pub const ANGELSCRIPT: Table = Table {
         quoted(b"\""),
         quoted(b"'"),
     ],
-    forms: &[Form::Regex, Form::Xml],
+    forms: Forms::of(&[Form::Regex, Form::Xml]),
     operator_words: OPERAND_WORDS,
     directives: true,
     ..C_STYLE
@@ -825,7 +825,7 @@ pub const HAXE: Table = Table {
         multiline(b"\"", b"\"", Escape::Backslash),
         with_interp(multiline(b"'", b"'", Escape::Backslash), DOLLAR_BRACE),
     ],
-    forms: &[Form::TildeRegex, Form::Xml],
+    forms: Forms::of(&[Form::TildeRegex, Form::Xml]),
     ..C_STYLE
 };
 

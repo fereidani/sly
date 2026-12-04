@@ -88,7 +88,7 @@ impl Scanner<'_, '_, '_, '_> {
         let prev = self.cur.prev();
         let start = self.cur.pos();
         let mut long = self.cur;
-        let end = if t.has(Form::LongBracket)
+        let end = if t.forms.has(Form::LongBracket)
             && let Some(closed) = long_bracket(&mut long)
         {
             if !closed {
@@ -116,7 +116,7 @@ impl Scanner<'_, '_, '_, '_> {
             // The rows start inside the literal.
             return Err(Anomaly::AmbiguousLiteral);
         }
-        if t.has(Form::Xml)
+        if t.forms.has(Form::Xml)
             && end.is_some()
             && rest.first() == Some(&b'<')
             && prev.is_some_and(|b| b.is_ascii_whitespace())
@@ -142,7 +142,7 @@ impl Scanner<'_, '_, '_, '_> {
             return Ok(None);
         };
         let after_word = prev.is_some_and(is_word_byte);
-        for &form in t.forms.iter().filter(|f| f.starts().contains(&b)) {
+        for &form in t.forms.list.iter().filter(|f| f.starts().contains(&b)) {
             let found = match form {
                 Form::RawHash => raw_hash(rest, t)?,
                 Form::RawR if !after_word => r_raw(rest)?,
@@ -662,7 +662,8 @@ fn text(
     }
     match here.first() {
         Some(b'\\') if backslash => {
-            match unicode_escape(here).filter(|_| t.has(Form::UnicodeEscape)) {
+            let unicode = t.forms.has(Form::UnicodeEscape);
+            match unicode.then(|| unicode_escape(here)).flatten() {
                 Some((len, ch)) => unicode_char(cur, rule, len, ch),
                 None => escape(cur, rule),
             }

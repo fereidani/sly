@@ -98,9 +98,10 @@ pub fn skip_frames<'a, F: Copy, const N: usize>(
     mut step: impl FnMut(&mut Cursor<'a>, &mut F) -> Result<Step<F>, Anomaly>,
 ) -> Result<bool, Anomaly> {
     // The innermost frame stays out of the stack, which holds the frames
-    // around it.
+    // around it. Most text nests nothing, so the stack is only filled in
+    // at the first push.
     let mut frame = first;
-    let mut outer = Stack::<F, N>::new(first);
+    let mut outer: Option<Stack<F, N>> = None;
     for _ in 0..=cur.remaining() {
         let before = cur.pos();
         let next = step(cur, &mut frame)?;
@@ -111,15 +112,16 @@ pub fn skip_frames<'a, F: Copy, const N: usize>(
         match next {
             Step::Stay => {}
             Step::Open => return Ok(false),
-            Step::Pop => match outer.pop() {
+            Step::Pop => match outer.as_mut().and_then(Stack::pop) {
                 Some(enclosing) => frame = enclosing,
                 None => return Ok(true),
             },
             Step::Push(inner) => {
-                if outer.len() + 1 >= N {
+                let stack = outer.get_or_insert_with(|| Stack::new(first));
+                if stack.len() + 1 >= N {
                     return Err(Anomaly::TooDeep);
                 }
-                outer.push(frame)?;
+                stack.push(frame)?;
                 frame = inner;
             }
         }

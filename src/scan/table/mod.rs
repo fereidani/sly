@@ -225,7 +225,7 @@ pub struct Table {
     /// Elixir `?`.
     pub char_prefix: Option<u8>,
     /// The literal forms beyond `strings` that the language has.
-    pub forms: &'static [Form],
+    pub forms: Forms,
     /// Words after which an operand starts, so a Swift `/` after `return`
     /// opens a regex.
     pub operator_words: &'static [&'static [u8]],
@@ -266,10 +266,30 @@ pub struct Table {
     pub next_line: fn(&[u8]) -> bool,
 }
 
-impl Table {
-    /// True if the language has the literal form `form`.
-    fn has(&self, form: Form) -> bool {
-        self.forms.contains(&form)
+/// A set of literal forms, kept both as the list they are tried in and
+/// as bits, one per [`Form`], for a quick membership test.
+#[derive(Clone, Copy, Debug)]
+pub struct Forms {
+    list: &'static [Form],
+    bits: u32,
+}
+
+impl Forms {
+    /// The forms in `list`.
+    pub const fn of(list: &'static [Form]) -> Self {
+        let mut bits = 0;
+        let mut rest = list;
+        // Each pass drops one form, so the loop ends after `list.len()`.
+        while let [form, tail @ ..] = rest {
+            bits |= 1 << *form as u32;
+            rest = tail;
+        }
+        Self { list, bits }
+    }
+
+    /// True if `form` is in the set.
+    const fn has(self, form: Form) -> bool {
+        self.bits & (1 << form as u32) != 0
     }
 }
 
@@ -279,7 +299,7 @@ pub const BASE: Table = Table {
     block: &[],
     strings: &[],
     char_prefix: None,
-    forms: &[],
+    forms: Forms::of(&[]),
     operator_words: &[],
     line_literal: None,
     directives: false,
@@ -342,7 +362,7 @@ fn special_bytes(t: &Table) -> ByteSet {
     t.strings.iter().for_each(|s| mark(s.open.first()));
     mark(t.char_prefix.as_ref());
     mark(t.line_literal.and_then(<[u8]>::first));
-    for b in t.forms.iter().flat_map(|f| f.starts()) {
+    for b in t.forms.list.iter().flat_map(|f| f.starts()) {
         mark(Some(b));
     }
     ByteSet(special)
@@ -493,7 +513,7 @@ impl Scanner<'_, '_, '_, '_> {
 
     /// Plain code up to the next byte that may start something else.
     fn code(&mut self) {
-        if self.table.has(Form::CustomProperty)
+        if self.table.forms.has(Form::CustomProperty)
             && self.decl_start
             && let Some(end) = css::custom_property_end(self.cur.rest())
         {
@@ -622,7 +642,7 @@ impl Scanner<'_, '_, '_, '_> {
         let start = self.cur.pos();
         self.cur.set(end);
         let text = self.cur.since(start);
-        if self.table.has(Form::Css) && text.first() == Some(&b'\\') {
+        if self.table.forms.has(Form::Css) && text.first() == Some(&b'\\') {
             self.css_escape(text);
         } else {
             self.emit.literal(text);
@@ -743,7 +763,7 @@ fn skip_comment(
     for line in t.line {
         if line_starts(line, rest, before)? {
             cur.bump(line.marker.len());
-            let closed = if t.has(Form::LongBracket)
+            let closed = if t.forms.has(Form::LongBracket)
                 && let Some(closed) = literal::long_bracket(cur)
             {
                 closed
