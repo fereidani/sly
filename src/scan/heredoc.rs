@@ -5,13 +5,14 @@ use crate::{
     cursor::{Closing, Cursor, Indent, heredoc_end},
     emit::Emitter,
     scan::Anomaly,
+    stack::Stack,
 };
 
 /// Heredocs that may wait on one line.
 const MAX_WAITING: usize = 8;
 
 /// Longest label kept.
-const MAX_LABEL: usize = 256;
+pub const MAX_LABEL: usize = 256;
 
 #[derive(Clone, Copy, Debug)]
 struct Doc {
@@ -21,23 +22,25 @@ struct Doc {
     closing: Closing,
 }
 
+impl Doc {
+    const EMPTY: Self = Self {
+        label: [0; MAX_LABEL],
+        len: 0,
+        indent: Indent::None,
+        closing: Closing::Line,
+    };
+}
+
 /// Heredocs opened on the current line, in order.
 #[derive(Clone, Copy, Debug)]
 pub struct Queue {
-    docs: [Doc; MAX_WAITING],
-    len: usize,
+    docs: Stack<Doc, MAX_WAITING>,
 }
 
 impl Default for Queue {
     fn default() -> Self {
         Self {
-            docs: [Doc {
-                label: [0; MAX_LABEL],
-                len: 0,
-                indent: Indent::None,
-                closing: Closing::Line,
-            }; MAX_WAITING],
-            len: 0,
+            docs: Stack::new(Doc::EMPTY),
         }
     }
 }
@@ -57,22 +60,22 @@ impl Queue {
         indent: Indent,
         closing: Closing,
     ) -> Result<(), Anomaly> {
-        let doc = self.docs.get_mut(self.len).ok_or(Anomaly::TooDeep)?;
+        let mut doc = Doc {
+            len: label.len(),
+            indent,
+            closing,
+            ..Doc::EMPTY
+        };
         let slot = doc.label.get_mut(..label.len()).ok_or(Anomaly::TooDeep)?;
         slot.copy_from_slice(label);
-        doc.len = label.len();
-        doc.indent = indent;
-        doc.closing = closing;
-        self.len += 1;
-        Ok(())
+        self.docs.push(doc)
     }
 
     /// At the start of the line after the operators, copies each waiting
     /// body through its closing label. A body that never closes runs to
     /// the end, as the shells and interpreters read it.
     pub fn bodies(&mut self, cur: &mut Cursor<'_>, emit: &mut Emitter<'_>) {
-        let waiting = std::mem::take(&mut self.len);
-        for doc in self.docs.iter().take(waiting) {
+        for doc in self.docs.drain() {
             let label = doc.label.get(..doc.len).unwrap_or_default();
             let start = cur.pos();
             let end = heredoc_end(cur.rest(), label, doc.indent, doc.closing)
@@ -95,8 +98,7 @@ impl Queue {
     /// Like [`Queue::bodies`], but only moves `cur` past the bodies.
     /// Returns false if one never closes.
     pub fn skip(&mut self, cur: &mut Cursor<'_>) -> bool {
-        let waiting = std::mem::take(&mut self.len);
-        for doc in self.docs.iter().take(waiting) {
+        for doc in self.docs.drain() {
             let label = doc.label.get(..doc.len).unwrap_or_default();
             let Some(end) =
                 heredoc_end(cur.rest(), label, doc.indent, doc.closing)

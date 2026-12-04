@@ -19,7 +19,7 @@ use crate::{
     cursor::{Cursor, Run, is_word_byte, is_word_start},
     emit::{Emitter, Gap, Kind},
     scan::{
-        Anomaly, Scan,
+        Anomaly, Lexer, Scan,
         table::{skip_form, specs::VB_STRINGS},
     },
 };
@@ -159,11 +159,14 @@ struct Basic<'a, 'e, 'o> {
     attr: Option<u32>,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for Basic<'a, '_, 'o> {
+impl<'a, 'o> Lexer<'a, 'o> for Basic<'a, '_, 'o> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
     }
+}
 
+impl<'a, 'o> Scan<'a, 'o> for Basic<'a, '_, 'o> {
+    #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         let first = !matches!(b, b' ' | b'\t' | b'\n' | b'\r')
             && std::mem::take(&mut self.first_on_line);

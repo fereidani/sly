@@ -339,7 +339,7 @@ impl Docker<'_, '_, '_> {
     /// Copies the heredoc bodies after an instruction, each up to its
     /// terminator line.
     fn bodies(&mut self, src: &[u8]) -> Result<(), Anomaly> {
-        for doc in self.docs.list.iter().take(self.docs.len) {
+        for doc in self.docs.drain() {
             let name = self.line.get(doc.start..doc.end).unwrap_or_default();
             let start = self.cur.pos();
             let (end, next) = terminator(src, start, name, doc.chomp)

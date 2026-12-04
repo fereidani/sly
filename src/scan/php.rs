@@ -12,7 +12,8 @@ use crate::{
     },
     emit::{Emitter, Gap, Kind},
     lang::Lang,
-    scan::{Anomaly, Scan, html::Markup},
+    scan::{Anomaly, Lexer, Scan, html::Markup},
+    stack::{self, Step},
 };
 
 /// Deepest nesting of strings inside `{$...}` interpolation.
@@ -56,11 +57,14 @@ struct Php<'a, 'e, 'o> {
     in_use: bool,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for Php<'a, '_, 'o> {
+impl<'a, 'o> Lexer<'a, 'o> for Php<'a, '_, 'o> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
     }
+}
 
+impl<'a, 'o> Scan<'a, 'o> for Php<'a, '_, 'o> {
+    #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         if !self.code {
             return self.html();
@@ -83,9 +87,7 @@ impl<'a, 'o> Scan<'a, 'o> for Php<'a, '_, 'o> {
                 })?;
             }
             b'"' | b'`' => {
-                self.closed_literal(1, |cur| {
-                    skip_frames(cur, Frame::Text(b)).map(|()| true)
-                })?;
+                self.closed_literal(1, |cur| skip_frames(cur, Frame::Text(b)))?;
             }
             b'<' if self.cur.at(b"<<<") && self.heredoc()? => {}
             b';' if self.halt => {
@@ -258,8 +260,8 @@ impl Php<'_, '_, '_> {
         self.cur.bump(body);
         if nowdoc {
             skip_nowdoc(&mut self.cur, label)?;
-        } else {
-            skip_frames(&mut self.cur, Frame::heredoc(label))?;
+        } else if !skip_frames(&mut self.cur, Frame::heredoc(label))? {
+            return Err(Anomaly::UnterminatedLiteral);
         }
         self.emit.literal(self.cur.since(start));
         // Before PHP 7.3 the closing label must end its line.
@@ -360,13 +362,6 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// What one step through a frame does to the frame stack.
-enum Step<'a> {
-    Stay,
-    Pop,
-    Push(Frame<'a>),
-}
-
 /// Skips to the end of `first`, the frame the cursor is in, and of every
 /// string, heredoc and code frame nested inside it. A double-quoted or
 /// backtick string follows `{$...}` and `${...}` into nested code and
@@ -375,39 +370,18 @@ enum Step<'a> {
 fn skip_frames<'a>(
     cur: &mut Cursor<'a>,
     first: Frame<'a>,
-) -> Result<(), Anomaly> {
-    let mut stack = [first; MAX_DEPTH];
-    let mut len: usize = 1;
-    for _ in 0..=cur.remaining() {
-        let top = len.checked_sub(1).and_then(|i| stack.get_mut(i));
-        let Some(frame) = top else {
-            return Ok(());
-        };
-        let step = if matches!(frame, Frame::Code { .. }) {
-            code_step(cur, frame)?
-        } else {
-            text_step(cur, frame)?
-        };
-        match step {
-            Step::Stay => {}
-            Step::Pop => len -= 1,
-            Step::Push(frame) => {
-                *stack.get_mut(len).ok_or(Anomaly::TooDeep)? = frame;
-                len += 1;
-            }
-        }
-        if len == 0 {
-            return Ok(());
-        }
-    }
-    Err(Anomaly::UnterminatedLiteral)
+) -> Result<bool, Anomaly> {
+    stack::skip_frames::<_, MAX_DEPTH>(cur, first, |cur, frame| match frame {
+        Frame::Code { depth } => code_step(cur, depth),
+        _ => text_step(cur, frame),
+    })
 }
 
 /// One step through the text of a string or heredoc.
 fn text_step<'a>(
     cur: &mut Cursor<'a>,
     frame: &mut Frame<'a>,
-) -> Result<Step<'a>, Anomaly> {
+) -> Result<Step<Frame<'a>>, Anomaly> {
     if let Frame::Heredoc { label, line_start } = frame
         && std::mem::take(line_start)
     {
@@ -467,8 +441,8 @@ fn text_step<'a>(
 /// One step through the code of `{$...}` or `${...}`.
 fn code_step<'a>(
     cur: &mut Cursor<'a>,
-    frame: &mut Frame<'a>,
-) -> Result<Step<'a>, Anomaly> {
+    depth: &mut u32,
+) -> Result<Step<Frame<'a>>, Anomaly> {
     let Some(b) = cur.peek() else {
         return Err(Anomaly::UnterminatedLiteral);
     };
@@ -498,19 +472,13 @@ fn code_step<'a>(
             return Ok(Step::Push(Frame::Text(b)));
         }
         (b'<', _) if cur.at(b"<<<") => return code_heredoc(cur),
-        (b'{', _) => {
-            if let Frame::Code { depth } = frame {
-                *depth = depth.saturating_add(1);
-            }
-        }
+        (b'{', _) => *depth = depth.saturating_add(1),
         (b'}', _) => {
-            if let Frame::Code { depth } = frame {
-                let Some(outer) = depth.checked_sub(1) else {
-                    cur.bump(1);
-                    return Ok(Step::Pop);
-                };
-                *depth = outer;
-            }
+            let Some(outer) = depth.checked_sub(1) else {
+                cur.bump(1);
+                return Ok(Step::Pop);
+            };
+            *depth = outer;
         }
         _ => {}
     }
@@ -520,7 +488,7 @@ fn code_step<'a>(
 
 /// A heredoc or nowdoc opened inside interpolated code, or a `<<<` that
 /// opens neither.
-fn code_heredoc<'a>(cur: &mut Cursor<'a>) -> Result<Step<'a>, Anomaly> {
+fn code_heredoc<'a>(cur: &mut Cursor<'a>) -> Result<Step<Frame<'a>>, Anomaly> {
     let Some((label, body, nowdoc)) = heredoc_head(cur.rest()) else {
         cur.bump(3);
         return Ok(Step::Stay);

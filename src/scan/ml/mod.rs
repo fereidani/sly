@@ -11,7 +11,7 @@ use crate::{
     bytes::leading,
     cursor::{Cursor, Run},
     emit::{Emitter, Gap, Kind},
-    scan::{Anomaly, Scan},
+    scan::{Anomaly, Lexer, Scan},
 };
 
 /// The language a file is written in.
@@ -84,11 +84,14 @@ struct Ml<'a, 'e, 'o> {
     after_doc: bool,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for Ml<'a, '_, 'o> {
+impl<'a, 'o> Lexer<'a, 'o> for Ml<'a, '_, 'o> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
     }
+}
 
+impl<'a, 'o> Scan<'a, 'o> for Ml<'a, '_, 'o> {
+    #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         match b {
             b' ' | b'\t' | 0x0C => {

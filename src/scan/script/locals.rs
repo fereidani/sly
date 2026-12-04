@@ -13,6 +13,7 @@ use crate::{
     bytes::{ends_with_word, is_blank, leading, trailing, trim_end},
     cursor::is_word_byte,
     scan::Anomaly,
+    stack::Stack,
 };
 
 /// Deepest nesting of keyword blocks, blocks and braces followed. A file
@@ -73,8 +74,7 @@ pub struct Scopes<'a> {
     names: Vec<&'a [u8]>,
     /// Index of the first name visible in the innermost scope.
     visible: usize,
-    frames: [Frame; MAX_FRAMES],
-    depth: usize,
+    frames: Stack<Frame, MAX_FRAMES>,
     /// A `while`, `until` or `for` waits for its condition to end; a
     /// `do` there belongs to the loop.
     condition: bool,
@@ -85,8 +85,7 @@ impl Default for Scopes<'_> {
         Self {
             names: Vec::new(),
             visible: 0,
-            frames: [Frame::default(); MAX_FRAMES],
-            depth: 0,
+            frames: Stack::new(Frame::default()),
             condition: false,
         }
     }
@@ -108,38 +107,30 @@ impl<'a> Scopes<'a> {
 
     /// Opens a frame that `closer` closes.
     fn push(&mut self, closer: Closer, scope: Scope) -> Result<(), Anomaly> {
-        let frame = self.frames.get_mut(self.depth).ok_or(Anomaly::TooDeep)?;
-        *frame = Frame {
+        self.frames.push(Frame {
             closer,
             scope,
             start: self.names.len(),
             visible: self.visible,
-        };
+        })?;
         if scope == Scope::Fresh {
             self.visible = self.names.len();
         }
-        self.depth += 1;
         Ok(())
     }
 
-    fn top(&mut self) -> Option<&mut Frame> {
-        let index = self.depth.checked_sub(1)?;
-        self.frames.get_mut(index)
-    }
-
-    fn top_closer(&mut self) -> Option<Closer> {
-        self.top().map(|f| f.closer)
+    fn top_closer(&self) -> Option<Closer> {
+        self.frames.top().map(|f| f.closer)
     }
 
     fn pop(&mut self) {
-        let Some(frame) = self.top().copied() else {
+        let Some(frame) = self.frames.pop() else {
             return;
         };
         if frame.scope != Scope::Shared {
             self.names.truncate(frame.start);
         }
         self.visible = frame.visible;
-        self.depth -= 1;
     }
 
     /// Closes the innermost frame, which `closer` must close, after any
@@ -155,7 +146,7 @@ impl<'a> Scopes<'a> {
 
     /// Opens the body of a lambda waiting for one; false if none waits.
     fn open_body(&mut self, closer: Closer) -> bool {
-        match self.top() {
+        match self.frames.top_mut() {
             Some(frame) if frame.closer == Closer::Body => {
                 frame.closer = closer;
                 true
@@ -175,13 +166,13 @@ impl<'a> Scopes<'a> {
     /// Marks the innermost frame, a `def` whose name was just read, as
     /// endless.
     fn endless(&mut self) {
-        if let Some(frame) = self.top() {
+        if let Some(frame) = self.frames.top_mut() {
             frame.closer = Closer::Line;
         }
     }
 
     fn close_lines(&mut self) {
-        for _ in 0..self.depth {
+        for _ in 0..self.frames.len() {
             if self.top_closer() != Some(Closer::Line) {
                 break;
             }

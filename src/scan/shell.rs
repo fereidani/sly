@@ -3,7 +3,7 @@
 //! heredoc bodies are copied as they are, and `<<` inside `(( ))` is a
 //! shift, not a heredoc.
 
-use super::heredoc::Queue;
+use super::heredoc::{MAX_LABEL, Queue};
 use crate::{
     bytes::{is_blank, leading},
     cursor::{
@@ -11,14 +11,12 @@ use crate::{
         is_word_start,
     },
     emit::{Emitter, Gap, Kind},
-    scan::{Anomaly, Scan},
+    scan::{Anomaly, Lexer, Scan},
+    stack::{self, Stack, Step},
 };
 
 /// Deepest nesting of quotes and substitutions tracked.
 const MAX_DEPTH: usize = 32;
-
-/// Longest heredoc label, after quote removal.
-const MAX_LABEL: usize = 256;
 
 /// Compresses shell source into `emit`.
 ///
@@ -33,8 +31,7 @@ pub fn run(src: &[u8], emit: &mut Emitter<'_>) -> Result<(), Anomaly> {
         run: Run::default(),
         heredocs: Queue::default(),
         glued: usize::MAX,
-        closes: [0; MAX_DEPTH],
-        open: 0,
+        closes: Stack::new(0),
     };
     shell.cur.shebang(shell.emit, Kind::Directive);
     shell.scan()
@@ -51,15 +48,17 @@ struct Shell<'a, 'e, 'o> {
     glued: usize,
     /// Positions just past the `)` of open `$(...)`, `<(...)` and similar
     /// substitutions, which a following `#` joins; innermost last.
-    closes: [usize; MAX_DEPTH],
-    open: usize,
+    closes: Stack<usize, MAX_DEPTH>,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for Shell<'a, '_, 'o> {
+impl<'a, 'o> Lexer<'a, 'o> for Shell<'a, '_, 'o> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
     }
+}
 
+impl<'a, 'o> Scan<'a, 'o> for Shell<'a, '_, 'o> {
+    #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         let next = self.cur.peek_at(1);
         match b {
@@ -124,21 +123,16 @@ impl Shell<'_, '_, '_> {
     fn joins_word(&mut self) -> bool {
         let pos = self.cur.pos();
         self.drop_closed(pos);
-        pos == self.glued || self.innermost_close() == Some(pos)
-    }
-
-    /// Where the innermost open substitution closes.
-    fn innermost_close(&self) -> Option<usize> {
-        self.closes.get(..self.open)?.last().copied()
+        pos == self.glued || self.closes.top() == Some(pos)
     }
 
     /// Forgets substitutions that closed before `pos`.
     fn drop_closed(&mut self, pos: usize) {
-        for _ in 0..self.open {
-            if self.innermost_close().is_none_or(|end| end >= pos) {
+        for _ in 0..self.closes.len() {
+            if self.closes.top().is_none_or(|end| end >= pos) {
                 break;
             }
-            self.open -= 1;
+            self.closes.pop();
         }
     }
 
@@ -154,10 +148,7 @@ impl Shell<'_, '_, '_> {
             return Err(Anomaly::Unclosed);
         }
         self.drop_closed(self.cur.pos());
-        let slot = self.closes.get_mut(self.open).ok_or(Anomaly::TooDeep)?;
-        *slot = probe.pos();
-        self.open += 1;
-        Ok(())
+        self.closes.push(probe.pos())
     }
 
     /// True if the `=~` at the cursor stands apart from its operands, so
@@ -281,8 +272,7 @@ fn opener(rest: &[u8], docs: &mut Queue) -> Result<Option<usize>, Anomaly> {
     let tabs = rest.get(2) == Some(&b'-');
     let mut i = 2 + usize::from(tabs);
     i += leading(rest.get(i..).unwrap_or_default(), is_blank);
-    let mut label = [0u8; MAX_LABEL];
-    let mut len = 0;
+    let mut label = Stack::<u8, MAX_LABEL>::new(0);
     let mut quoted = false;
     let mut quote = None;
     let mut escaped = false;
@@ -310,18 +300,17 @@ fn opener(rest: &[u8], docs: &mut Queue) -> Result<Option<usize>, Anomaly> {
             if b == b'\n' {
                 return Err(Anomaly::Unclosed);
             }
-            *label.get_mut(len).ok_or(Anomaly::TooDeep)? = b;
-            len += 1;
+            label.push(b)?;
         }
         i += 1;
     }
     // An unquoted empty label is a syntax error, not a heredoc.
-    if quote.is_some() || escaped || (len == 0 && !quoted) {
+    if quote.is_some() || escaped || (label.is_empty() && !quoted) {
         return Ok(None);
     }
     let indent = if tabs { Indent::Tabs } else { Indent::None };
     let closing = closing(rest.get(i..).unwrap_or_default());
-    docs.push(label.get(..len).unwrap_or_default(), indent, closing)?;
+    docs.push(label.drain(), indent, closing)?;
     // The CR that ends the line is the last byte of the label.
     Ok(Some(i + usize::from(closing == Closing::CarriageFeed)))
 }
@@ -443,46 +432,20 @@ fn skip_frames(
     first: Frame,
     command: bool,
 ) -> Result<bool, Anomaly> {
-    let mut stack = [first; MAX_DEPTH];
-    let mut len: usize = 1;
     let mut shared = Shared {
         heredocs: Queue::default(),
         glued: usize::MAX,
         command,
     };
-    for _ in 0..=cur.remaining() {
-        let Some(frame) = len.checked_sub(1).and_then(|i| stack.get_mut(i))
-        else {
-            return Ok(true);
-        };
-        match step(cur, frame, &mut shared)? {
-            Step::Stay => {}
-            Step::Open => return Ok(false),
-            Step::Pop => len -= 1,
-            Step::Push(next) => {
-                *stack.get_mut(len).ok_or(Anomaly::TooDeep)? = next;
-                len += 1;
-            }
-        }
-        if len == 0 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    stack::skip_frames::<_, MAX_DEPTH>(cur, first, |cur, frame| {
+        step(cur, frame, &mut shared)
+    })
 }
 
-/// What one byte inside quotes does to the stack.
-enum Step {
-    Stay,
-    Open,
-    Pop,
-    Push(Frame),
-}
-
-impl Step {
-    const fn closed(closed: bool) -> Self {
-        if closed { Self::Stay } else { Self::Open }
-    }
+/// Goes on if the literal just skipped closed; else the input ended
+/// first.
+const fn stay_if(closed: bool) -> Step<Frame> {
+    if closed { Step::Stay } else { Step::Open }
 }
 
 /// Consumes the next byte or construct inside `frame`.
@@ -490,7 +453,7 @@ fn step(
     cur: &mut Cursor<'_>,
     frame: &mut Frame,
     shared: &mut Shared,
-) -> Result<Step, Anomaly> {
+) -> Result<Step<Frame>, Anomaly> {
     let Some(b) = cur.peek() else {
         return Ok(Step::Open);
     };
@@ -515,7 +478,7 @@ fn step(
     if quotes && b == b'\'' {
         cur.bump(1);
         shared.command = false;
-        return Ok(Step::closed(cur.skip_quoted(b'\'', false, true)));
+        return Ok(stay_if(cur.skip_quoted(b'\'', false, true)));
     }
     if let Frame::Code { depth, cases } = frame {
         return code_step(cur, depth, cases, shared);
@@ -555,18 +518,18 @@ fn dollar(
     cur: &mut Cursor<'_>,
     quotes: bool,
     shared: &mut Shared,
-) -> Option<Step> {
+) -> Option<Step<Frame>> {
     let step = match cur.peek_at(1) {
         Some(b'\'') if quotes => {
             cur.bump(2);
-            Step::closed(cur.skip_quoted(b'\'', true, true))
+            stay_if(cur.skip_quoted(b'\'', true, true))
         }
         Some(b'(') if cur.at(b"$((") => {
             // Arithmetic, where `<<` is a shift and `#` a base.
             cur.bump(2);
             let closed = cur.skip_delimited(b'(');
             shared.glued = cur.pos();
-            Step::closed(closed)
+            stay_if(closed)
         }
         Some(b'(') => {
             cur.bump(2);
@@ -590,7 +553,7 @@ fn code_step(
     depth: &mut u32,
     cases: &mut u32,
     shared: &mut Shared,
-) -> Result<Step, Anomaly> {
+) -> Result<Step<Frame>, Anomaly> {
     let Some(b) = cur.peek() else {
         return Ok(Step::Open);
     };
@@ -602,7 +565,7 @@ fn code_step(
     if matches!(b, b'\n' | b'\r') {
         cur.eat_line_break(true);
         shared.command = true;
-        return Ok(Step::closed(shared.heredocs.skip(cur)));
+        return Ok(stay_if(shared.heredocs.skip(cur)));
     }
     if b == b'<'
         && let Some(n) = opener(cur.rest(), &mut shared.heredocs)?
@@ -614,7 +577,7 @@ fn code_step(
     if b == b'(' && start && cur.peek_at(1) == Some(b'(') {
         cur.bump(1);
         shared.command = false;
-        return Ok(Step::closed(cur.skip_delimited(b'(')));
+        return Ok(stay_if(cur.skip_delimited(b'(')));
     }
     if start && is_word_start(b) {
         word(cur, cases, &mut shared.command);

@@ -12,7 +12,7 @@ use crate::{
     cursor::{ByteSet, Cursor, Run, byte_set, is_word_byte, is_word_start},
     emit::{Emitter, Gap, Kind},
     lang::Lang,
-    scan::{Anomaly, Scan, coding},
+    scan::{Anomaly, Lexer, Scan, coding},
 };
 
 /// `CPython`'s limit on nested indentation levels.
@@ -115,11 +115,13 @@ struct Python<'a, 'e, 'o> {
     spliced: bool,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for Python<'a, '_, 'o> {
+impl<'a, 'o> Lexer<'a, 'o> for Python<'a, '_, 'o> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
     }
+}
 
+impl<'a, 'o> Scan<'a, 'o> for Python<'a, '_, 'o> {
     fn before_token(&mut self) -> Result<bool, Anomaly> {
         if std::mem::take(&mut self.line_begin) {
             self.indentation()?;
@@ -127,6 +129,7 @@ impl<'a, 'o> Scan<'a, 'o> for Python<'a, '_, 'o> {
         Ok(false)
     }
 
+    #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         if self.spliced && !matches!(b, b' ' | b'\t' | 0x0C | b'#') {
             if matches!(b, b'\n' | b'\r') {

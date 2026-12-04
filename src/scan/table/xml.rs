@@ -10,6 +10,7 @@ use super::{Interp, Table, literal::skip_code};
 use crate::{
     bytes::{leading, run_len},
     cursor::Cursor,
+    stack::Stack,
 };
 
 /// Deepest element nesting followed.
@@ -37,11 +38,10 @@ pub(super) fn may_follow(prev: Option<u8>) -> bool {
 /// a row, with code in `{...}` read by the rules of `t`. None if `rest`
 /// does not start well-formed XML.
 pub(super) fn literal(rest: &[u8], t: &Table) -> Option<usize> {
-    let mut open = [(0, 0); MAX_DEPTH];
-    let mut depth = 0;
+    let mut open = Stack::<(usize, usize), MAX_DEPTH>::new((0, 0));
     let mut i = 0;
     for _ in 0..rest.len() {
-        if depth == 0 {
+        if open.is_empty() {
             let next = rest.get(i + 1..).unwrap_or_default();
             let starts = matches!(next.first(), Some(b'!' | b'?'))
                 || name_start(next).is_some();
@@ -53,13 +53,9 @@ pub(super) fn literal(rest: &[u8], t: &Table) -> Option<usize> {
         }
         let (end, tag) = tag(rest, i, t)?;
         match tag {
-            Tag::Open(start, len) => {
-                *open.get_mut(depth)? = (start, len);
-                depth += 1;
-            }
+            Tag::Open(start, len) => open.push((start, len)).ok()?,
             Tag::Close(start, len) => {
-                depth = depth.checked_sub(1)?;
-                let (s, l) = *open.get(depth)?;
+                let (s, l) = open.pop()?;
                 if rest.get(s..s + l)? != rest.get(start..start + len)? {
                     return None;
                 }
@@ -68,7 +64,7 @@ pub(super) fn literal(rest: &[u8], t: &Table) -> Option<usize> {
         }
         i = end;
     }
-    (depth == 0 && i > 0).then_some(i)
+    (open.is_empty() && i > 0).then_some(i)
 }
 
 /// Reads the markup at the `<` at `i`: returns where it ends and what

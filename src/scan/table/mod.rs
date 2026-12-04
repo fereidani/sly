@@ -17,7 +17,7 @@ use crate::{
     bytes::{leading, trailing},
     cursor::{Cursor, Run, closing_bracket, is_word_byte, utf8_width},
     emit::{Emitter, Gap, Kind},
-    scan::{Anomaly, Scan},
+    scan::{Anomaly, Lexer, Scan},
 };
 
 /// A line comment marker.
@@ -400,11 +400,13 @@ enum CopyState {
     Rows,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for Scanner<'a, '_, 'o, '_> {
+impl<'a, 'o> Lexer<'a, 'o> for Scanner<'a, '_, 'o, '_> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
     }
+}
 
+impl<'a, 'o> Scan<'a, 'o> for Scanner<'a, '_, 'o, '_> {
     fn before_token(&mut self) -> Result<bool, Anomaly> {
         if std::mem::take(&mut self.line_begin) {
             self.indentation();
@@ -412,6 +414,7 @@ impl<'a, 'o> Scan<'a, 'o> for Scanner<'a, '_, 'o, '_> {
         Ok(false)
     }
 
+    #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         let first = !matches!(b, b' ' | b'\t' | 0x0B | 0x0C | b'\n' | b'\r')
             && std::mem::take(&mut self.first_on_line);

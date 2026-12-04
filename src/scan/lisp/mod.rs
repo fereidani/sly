@@ -14,6 +14,7 @@ use crate::{
     cursor::{ByteSet, Cursor, byte_set},
     emit::{Emitter, Gap, Kind},
     scan::Anomaly,
+    stack::Stack,
 };
 
 /// Open brackets tracked for pairing; deeper nesting gives up.
@@ -127,12 +128,13 @@ impl Dialect {
 
     /// True if `b` closes a list in this dialect.
     const fn closes(self, b: u8) -> bool {
-        match b {
-            b')' => true,
-            b']' => !matches!(self, Self::Common),
-            b'}' => matches!(self, Self::Scheme | Self::Clojure),
-            _ => false,
-        }
+        let open = match b {
+            b')' => b'(',
+            b']' => b'[',
+            b'}' => b'{',
+            _ => return false,
+        };
+        self.closer(open).is_some()
     }
 
     /// True if `b` separates tokens without being one.
@@ -176,8 +178,7 @@ pub fn run(
         cur: Cursor::new(src),
         emit,
         dialect,
-        stack: [0; MAX_DEPTH],
-        depth: 0,
+        closers: Stack::new(0),
         sep: Sep::None,
         last: Last::Other,
         mode_line: 1,
@@ -193,8 +194,7 @@ struct Lisp<'a, 'e, 'o> {
     emit: &'e mut Emitter<'o>,
     dialect: Dialect,
     /// Closers of the open lists, innermost last.
-    stack: [u8; MAX_DEPTH],
-    depth: usize,
+    closers: Stack<u8, MAX_DEPTH>,
     /// What separates the last output from the next.
     sep: Sep,
     /// How the last token bears on the spacing after it.
@@ -244,7 +244,7 @@ impl Lisp<'_, '_, '_> {
         }
         for _ in 0..=self.cur.src_len() {
             let Some(b) = self.cur.peek() else {
-                return if self.depth == 0 {
+                return if self.closers.is_empty() {
                     Ok(())
                 } else {
                     Err(Anomaly::Unclosed)
@@ -258,6 +258,9 @@ impl Lisp<'_, '_, '_> {
     }
 
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
+        if let Some(closer) = self.dialect.closer(b) {
+            return self.open(closer);
+        }
         match b {
             b'\n' | b'\r' => {
                 self.cur.eat_line_break(false);
@@ -268,7 +271,7 @@ impl Lisp<'_, '_, '_> {
                 self.cur.eat_while(|b| dialect.blank(b));
                 self.sep = Sep::Space;
             }
-            0xC2 if self.dialect == Dialect::Emacs && self.cur.at(NBSP) => {
+            0xC2 if self.unicode_blank() => {
                 self.cur.bump(NBSP.len());
                 self.sep = Sep::Space;
             }
@@ -277,17 +280,10 @@ impl Lisp<'_, '_, '_> {
             b'#' => self.dispatch()?,
             b'?' if self.dialect == Dialect::Emacs => self.question_char(),
             b'\\' if self.dialect == Dialect::Clojure => self.clojure_char(),
+            _ if self.dialect.closes(b) => self.close(b)?,
             // A quote inside a Clojure token is part of it, but at the
             // start it quotes the next form.
-            b'\'' => {
-                let start = self.cur.pos();
-                self.cur.bump(1);
-                self.token(start, false);
-                self.last = Last::Prefix;
-            }
-            _ if self.dialect.closer(b).is_some() => self.open(b)?,
-            _ if self.dialect.closes(b) => self.close(b)?,
-            _ if self.dialect.ends().contains(b) => {
+            _ if b == b'\'' || self.dialect.ends().contains(b) => {
                 let start = self.cur.pos();
                 self.cur.bump(1);
                 // `,@` splices as one token, so a `?` after it is a
@@ -308,7 +304,7 @@ impl Lisp<'_, '_, '_> {
                 // them, except after a prefix such as `#+` or `'`. One
                 // that does is not Lisp, such as an OpenCL `.cl` file or
                 // a Salt `.sls` state.
-                if self.depth == 0
+                if self.closers.is_empty()
                     && (self.last != Last::Prefix || self.sep != Sep::None)
                 {
                     return Err(Anomaly::Unbalanced);
@@ -323,7 +319,7 @@ impl Lisp<'_, '_, '_> {
 
     /// A line break outside literals and comments.
     fn line_break(&mut self) {
-        if self.depth > 0 && self.sep != Sep::Break {
+        if !self.closers.is_empty() && self.sep != Sep::Break {
             self.emit.skip_line();
         } else {
             self.emit.newline();
@@ -331,11 +327,9 @@ impl Lisp<'_, '_, '_> {
         self.sep = Sep::Space;
     }
 
-    fn open(&mut self, b: u8) -> Result<(), Anomaly> {
-        let closer = self.dialect.closer(b).unwrap_or(b')');
-        let slot = self.stack.get_mut(self.depth).ok_or(Anomaly::TooDeep)?;
-        *slot = closer;
-        self.depth += 1;
+    /// A list opener, which `closer` will close.
+    fn open(&mut self, closer: u8) -> Result<(), Anomaly> {
+        self.closers.push(closer)?;
         let start = self.cur.pos();
         self.cur.bump(1);
         self.token(start, false);
@@ -344,11 +338,9 @@ impl Lisp<'_, '_, '_> {
     }
 
     fn close(&mut self, b: u8) -> Result<(), Anomaly> {
-        let top = self.depth.checked_sub(1).ok_or(Anomaly::Unbalanced)?;
-        if self.stack.get(top) != Some(&b) {
+        if self.closers.pop() != Some(b) {
             return Err(Anomaly::Unbalanced);
         }
-        self.depth = top;
         let start = self.cur.pos();
         self.cur.bump(1);
         self.token(start, true);

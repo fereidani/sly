@@ -5,6 +5,7 @@
 use crate::{
     bytes::{is_blank, leading, run_len, trim_start},
     scan::Anomaly,
+    stack::Stack,
 };
 
 /// Most heredocs one instruction may open.
@@ -20,20 +21,7 @@ pub struct Heredoc {
 }
 
 /// Heredocs of one instruction, in order.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Heredocs {
-    pub list: [Heredoc; MAX_HEREDOCS],
-    pub len: usize,
-}
-
-impl Heredocs {
-    fn push(&mut self, doc: Heredoc) -> Result<(), Anomaly> {
-        let slot = self.list.get_mut(self.len).ok_or(Anomaly::TooDeep)?;
-        *slot = doc;
-        self.len += 1;
-        Ok(())
-    }
-}
+pub type Heredocs = Stack<Heredoc, MAX_HEREDOCS>;
 
 /// How the parser reads an instruction's arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

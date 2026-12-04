@@ -55,7 +55,7 @@ impl Lisp<'_, '_, '_> {
     }
 
     /// True at a no-break space in Emacs Lisp, which ends a symbol.
-    fn unicode_blank(&self) -> bool {
+    pub(super) fn unicode_blank(&self) -> bool {
         self.dialect == Dialect::Emacs && self.cur.at(NBSP)
     }
 
@@ -124,7 +124,7 @@ impl Lisp<'_, '_, '_> {
             }
             Some(b'l') if dialect == Dialect::Scheme && self.lang_line() => {
                 // Racket reads `#lang` only before the module body.
-                if self.seen_token || self.depth > 0 {
+                if self.seen_token || !self.closers.is_empty() {
                     return Err(Anomaly::Malformed);
                 }
                 self.directive(start, false);

@@ -17,7 +17,7 @@ use crate::{
         is_word_start,
     },
     emit::{Branch, Emitter, Gap, Kind},
-    scan::{Anomaly, Scan, is_doc_comment},
+    scan::{Anomaly, Lexer, Scan, is_doc_comment},
 };
 
 /// The language rules that differ between C and C++.
@@ -88,11 +88,14 @@ struct C<'a, 'e, 'o> {
     expect: Expect,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for C<'a, '_, 'o> {
+impl<'a, 'o> Lexer<'a, 'o> for C<'a, '_, 'o> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
     }
+}
 
+impl<'a, 'o> Scan<'a, 'o> for C<'a, '_, 'o> {
+    #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         match b {
             b' ' | b'\t' | 0x0B | 0x0C => {

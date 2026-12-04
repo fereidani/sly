@@ -8,7 +8,7 @@ use super::{Brace, Dialect, Frame, Js, Prev, is_ident_start, skip_spaces};
 use crate::{
     bytes::{is_blank, leading, trim_end, trim_start},
     cursor::{is_ident_byte, is_word_start},
-    scan::{Anomaly, Scan},
+    scan::{Anomaly, Lexer},
 };
 
 impl Js<'_, '_, '_> {
@@ -80,13 +80,13 @@ impl Js<'_, '_, '_> {
             b'/' if next == Some(b'*') => self.block_comment()?,
             b'/' if next == Some(b'>') => {
                 self.run.eat(&mut self.cur, 2);
-                self.pop();
+                self.stack.pop();
                 self.element_done();
             }
             b'>' => {
                 self.run.eat(&mut self.cur, 1);
                 if closing {
-                    self.pop();
+                    self.stack.pop();
                     self.element_done();
                 } else {
                     self.replace_top(Frame::JsxText);
@@ -141,7 +141,7 @@ impl Js<'_, '_, '_> {
     /// After an element closes, its parent's children continue, or the
     /// whole element was an operand.
     fn element_done(&mut self) {
-        if self.top() != Some(Frame::JsxText) {
+        if self.stack.top() != Some(Frame::JsxText) {
             self.prev = Prev::Operand;
         }
     }

@@ -18,7 +18,7 @@ use crate::{
     bytes::{is_blank, leading, trailing, trim_start},
     cursor::{ByteSet, Cursor, Run, byte_set, utf8_width},
     emit::{Emitter, Gap, Kind},
-    scan::{Anomaly, Scan},
+    scan::{Anomaly, Lexer, Scan},
 };
 
 /// Compresses PowerShell source into `emit`.
@@ -54,11 +54,14 @@ struct PowerShell<'a, 'e, 'o> {
     plain_until: usize,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for PowerShell<'a, '_, 'o> {
+impl<'a, 'o> Lexer<'a, 'o> for PowerShell<'a, '_, 'o> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
     }
+}
 
+impl<'a, 'o> Scan<'a, 'o> for PowerShell<'a, '_, 'o> {
+    #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         let next = self.cur.peek_at(1);
         match (b, next) {

@@ -17,7 +17,7 @@ use crate::{
     bytes::{leading, trim_end},
     cursor::{ByteSet, Cursor, Run, byte_set, is_word_byte},
     emit::{Emitter, Gap, Kind},
-    scan::{Anomaly, Scan},
+    scan::{Anomaly, Lexer, Scan},
 };
 
 /// The assembler a file is written for.
@@ -135,15 +135,18 @@ struct Asm<'a, 'e, 'o> {
     keep_blank: bool,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for Asm<'a, '_, 'o> {
+impl<'a, 'o> Lexer<'a, 'o> for Asm<'a, '_, 'o> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
     }
+}
 
+impl<'a, 'o> Scan<'a, 'o> for Asm<'a, '_, 'o> {
     fn before_token(&mut self) -> Result<bool, Anomaly> {
         Ok(std::mem::take(&mut self.line_begin) && self.begin_line()?)
     }
 
+    #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         let next = self.cur.peek_at(1);
         match b {

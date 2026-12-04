@@ -11,7 +11,8 @@ use crate::{
     bytes::{leading, run_len},
     cursor::{ByteSet, Cursor, Run, byte_set},
     emit::{Emitter, Gap, Kind},
-    scan::{Anomaly, Scan},
+    scan::{Anomaly, Lexer, Scan},
+    stack::Stack,
 };
 
 /// Deepest nesting of braces and interpolations.
@@ -28,8 +29,7 @@ pub fn run(src: &[u8], emit: &mut Emitter<'_>) -> Result<(), Anomaly> {
         cur: Cursor::new(src),
         emit,
         run: Run::default(),
-        frames: [Frame::Brace; MAX_DEPTH],
-        depth: 0,
+        frames: Stack::new(Frame::Brace),
         header: true,
     };
     nix.cur.copy_bom(nix.emit);
@@ -53,27 +53,33 @@ struct Nix<'a, 'e, 'o> {
     cur: Cursor<'a>,
     emit: &'e mut Emitter<'o>,
     run: Run,
-    frames: [Frame; MAX_DEPTH],
-    depth: usize,
+    frames: Stack<Frame, MAX_DEPTH>,
     /// Only `#!` lines have been seen, so another one is read by
     /// `nix-shell`.
     header: bool,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for Nix<'a, '_, 'o> {
+impl<'a, 'o> Lexer<'a, 'o> for Nix<'a, '_, 'o> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
     }
+}
 
+impl<'a, 'o> Scan<'a, 'o> for Nix<'a, '_, 'o> {
     fn finish(&mut self) -> Result<(), Anomaly> {
-        if self.depth == 0 {
+        if self.frames.is_empty() {
             Ok(())
         } else {
             Err(Anomaly::Unclosed)
         }
     }
 
+    #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
+        // Only blanks, line breaks and `#!` lines keep the header going.
+        if !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'#') {
+            self.header = false;
+        }
         let next = self.cur.peek_at(1);
         match (b, next) {
             (b' ' | b'\t', _) => {
@@ -86,10 +92,10 @@ impl<'a, 'o> Scan<'a, 'o> for Nix<'a, '_, 'o> {
             (b'/', Some(b'*')) => self.block_comment()?,
             (b'"', _) => self.string(1, false)?,
             (b'\'', Some(b'\'')) => self.string(2, true)?,
-            (b'{', _) => self.open(Frame::Brace, 1)?,
-            (b'$', Some(b'{')) => self.open(Frame::Brace, 2)?,
+            (b'{', _) => self.open(1)?,
+            (b'$', Some(b'{')) => self.open(2)?,
             (b'}', _) => self.close()?,
-            _ if WORD_START.contains(b) => self.word(),
+            _ if WORD_START.contains(b) => self.word()?,
             _ => self.punct(),
         }
         Ok(())
@@ -100,15 +106,13 @@ impl Nix<'_, '_, '_> {
     /// Operators and other bytes that no word, string or comment starts
     /// with.
     fn punct(&mut self) {
-        self.header = false;
         self.run.eat(&mut self.cur, 1);
         self.cur.eat_while(|b| !SPECIAL.contains(b));
     }
 
     /// A token that starts with a word or path byte, taken as the
     /// longest of the identifier, number, path and URI forms.
-    fn word(&mut self) {
-        self.header = false;
+    fn word(&mut self) -> Result<(), Anomaly> {
         let rest = self.cur.rest();
         let path = path_len(rest);
         let len = ident_len(rest)
@@ -118,50 +122,39 @@ impl Nix<'_, '_, '_> {
             .max(operator_len(rest));
         self.run.eat(&mut self.cur, len);
         if len == path && self.cur.at(b"${") {
-            self.path_interp();
+            self.path_interp()?;
         }
-    }
-
-    /// `${` inside a path.
-    fn path_interp(&mut self) {
-        if self.push(Frame::Path).is_ok() {
-            self.run.eat(&mut self.cur, 2);
-        } else {
-            // Leave the bytes to `step`, which reports the depth.
-            debug_assert!(self.depth == MAX_DEPTH, "push fails only when full");
-        }
-    }
-
-    fn open(&mut self, frame: Frame, n: usize) -> Result<(), Anomaly> {
-        self.header = false;
-        self.push(frame)?;
-        self.run.eat(&mut self.cur, n);
         Ok(())
     }
 
-    fn push(&mut self, frame: Frame) -> Result<(), Anomaly> {
-        let slot = self.frames.get_mut(self.depth).ok_or(Anomaly::TooDeep)?;
-        *slot = frame;
-        self.depth += 1;
+    /// `${` inside a path.
+    fn path_interp(&mut self) -> Result<(), Anomaly> {
+        self.frames.push(Frame::Path)?;
+        self.run.eat(&mut self.cur, 2);
+        Ok(())
+    }
+
+    /// A brace that `n` bytes open.
+    fn open(&mut self, n: usize) -> Result<(), Anomaly> {
+        self.frames.push(Frame::Brace)?;
+        self.run.eat(&mut self.cur, n);
         Ok(())
     }
 
     /// A `}`, which ends a brace, or code embedded in a string or path.
     fn close(&mut self) -> Result<(), Anomaly> {
-        self.depth = self.depth.checked_sub(1).ok_or(Anomaly::Unbalanced)?;
-        let frame = self.frames.get(self.depth).copied();
-        match frame {
-            Some(Frame::Str) => self.string(1, false),
-            Some(Frame::Ind) => self.string(1, true),
-            Some(Frame::Path) => {
+        match self.frames.pop().ok_or(Anomaly::Unbalanced)? {
+            Frame::Str => self.string(1, false),
+            Frame::Ind => self.string(1, true),
+            Frame::Path => {
                 self.run.eat(&mut self.cur, 1);
                 self.cur.eat_while(|b| PATH_CHAR.contains(b) || b == b'/');
                 if self.cur.at(b"${") {
-                    self.path_interp();
+                    self.path_interp()?;
                 }
                 Ok(())
             }
-            Some(Frame::Brace) | None => {
+            Frame::Brace => {
                 self.run.eat(&mut self.cur, 1);
                 Ok(())
             }
@@ -172,7 +165,6 @@ impl Nix<'_, '_, '_> {
     /// from the `}` that ends an interpolation, to its closing quote or
     /// the next `${`.
     fn string(&mut self, skip: usize, indented: bool) -> Result<(), Anomaly> {
-        self.header = false;
         let mut probe = self.cur;
         probe.bump(skip);
         let interp = if indented {
@@ -183,7 +175,8 @@ impl Nix<'_, '_, '_> {
         .ok_or(Anomaly::UnterminatedLiteral)?;
         self.literal_until(probe.pos());
         if interp {
-            self.push(if indented { Frame::Ind } else { Frame::Str })?;
+            self.frames
+                .push(if indented { Frame::Ind } else { Frame::Str })?;
         }
         Ok(())
     }
@@ -206,7 +199,6 @@ impl Nix<'_, '_, '_> {
     /// `/**/` or `/***` documents the binding after it, and is kept
     /// byte for byte since its body is Markdown.
     fn block_comment(&mut self) -> Result<(), Anomaly> {
-        self.header = false;
         self.flush();
         let start = self.cur.pos();
         self.cur.bump(2);
@@ -219,8 +211,7 @@ impl Nix<'_, '_, '_> {
         } else {
             Gap::Space
         };
-        let doc = text.len() > 4
-            && text.starts_with(b"/**")
+        let doc = text.starts_with(b"/**")
             && !matches!(text.get(3), Some(b'/' | b'*'));
         if doc {
             self.emit.comment_exact(text, Kind::Doc, gap);

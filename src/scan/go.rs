@@ -7,7 +7,7 @@ use crate::{
     bytes::is_blank,
     cursor::{BOM, ByteSet, Cursor, Run, byte_set},
     emit::{Emitter, Gap, Kind},
-    scan::{Anomaly, Scan},
+    scan::{Anomaly, Lexer, Scan},
 };
 
 /// Compresses Go source into `emit`.
@@ -60,11 +60,14 @@ enum Blanks {
     Kept,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for Go<'a, '_, 'o> {
+impl<'a, 'o> Lexer<'a, 'o> for Go<'a, '_, 'o> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
     }
+}
 
+impl<'a, 'o> Scan<'a, 'o> for Go<'a, '_, 'o> {
+    #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         match b {
             b' ' | b'\t' | b'\r' => {

@@ -15,7 +15,7 @@ use crate::{
     },
     emit::{Emitter, Gap, Kind},
     lang::Lang,
-    scan::{Anomaly, Scan, coding},
+    scan::{Anomaly, Lexer, Scan, coding},
 };
 
 /// Words that are always followed by an expression, so a `/` after them
@@ -179,15 +179,18 @@ struct Script<'a, 'e, 'o> {
     coding: Option<(usize, Kind)>,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for Script<'a, '_, 'o> {
+impl<'a, 'o> Lexer<'a, 'o> for Script<'a, '_, 'o> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
     }
+}
 
+impl<'a, 'o> Scan<'a, 'o> for Script<'a, '_, 'o> {
     fn before_token(&mut self) -> Result<bool, Anomaly> {
         Ok(std::mem::take(&mut self.line_begin) && self.line_start())
     }
 
+    #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         let next = self.cur.peek_at(1);
         if !b.is_ascii_whitespace() {

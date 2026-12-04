@@ -8,7 +8,7 @@ use crate::{
     bytes::{is_blank, leading},
     cursor::{Cursor, Run},
     emit::{Emitter, Gap, Kind},
-    scan::{Anomaly, Scan},
+    scan::{Anomaly, Lexer, Scan},
 };
 
 /// Compresses YAML into `emit`.
@@ -91,15 +91,18 @@ struct Yaml<'a, 'e, 'o> {
     plain: Option<usize>,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for Yaml<'a, '_, 'o> {
+impl<'a, 'o> Lexer<'a, 'o> for Yaml<'a, '_, 'o> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
     }
+}
 
+impl<'a, 'o> Scan<'a, 'o> for Yaml<'a, '_, 'o> {
     fn before_token(&mut self) -> Result<bool, Anomaly> {
         Ok(std::mem::take(&mut self.line_begin) && self.begin_line())
     }
 
+    #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         match b {
             b' ' | b'\t' => {

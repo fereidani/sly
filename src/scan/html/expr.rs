@@ -5,6 +5,7 @@
 use crate::{
     bytes::{leading, strip_word, trailing},
     cursor::{Cursor, is_word_byte},
+    stack::Stack,
 };
 
 /// Deepest nesting of braces and template literals followed.
@@ -20,10 +21,10 @@ pub fn braced_len(rest: &[u8]) -> Option<usize> {
     }
     let mut expr = Expr {
         rest,
-        stack: [0; MAX_DEPTH],
-        depth: 1,
+        open: Stack::new(b'{'),
         prev: b'{',
     };
+    expr.open.push(b'{').ok()?;
     expr.len(1 + tag_len(inner) + (rest.len() - 1 - inner.len()))
 }
 
@@ -51,9 +52,8 @@ fn tag_len(inner: &[u8]) -> usize {
 
 struct Expr<'a> {
     rest: &'a [u8],
-    /// Open `{` and `` ` ``, innermost last.
-    stack: [u8; MAX_DEPTH],
-    depth: usize,
+    /// Open `{` and `` ` ``.
+    open: Stack<u8, MAX_DEPTH>,
     /// The last code byte that is not whitespace, which tells a regular
     /// expression from a division.
     prev: u8,
@@ -66,13 +66,13 @@ impl Expr<'_> {
         // Every step moves `i` forward by at least one byte.
         for _ in 0..=self.rest.len() {
             let &b = self.rest.get(i)?;
-            let in_template = self.top() == Some(b'`');
+            let in_template = self.open.top() == Some(b'`');
             let next = if in_template {
                 self.template(i, b)?
             } else {
                 self.code(i, b)?
             };
-            if self.depth == 0 {
+            if self.open.is_empty() {
                 return Some(next);
             }
             debug_assert!(next > i, "expression scan must advance");
@@ -81,30 +81,18 @@ impl Expr<'_> {
         None
     }
 
-    fn top(&self) -> Option<u8> {
-        self.depth
-            .checked_sub(1)
-            .and_then(|i| self.stack.get(i).copied())
-    }
-
-    fn push(&mut self, b: u8) -> Option<()> {
-        *self.stack.get_mut(self.depth)? = b;
-        self.depth += 1;
-        Some(())
-    }
-
     /// One step inside a template literal; returns the next offset.
     fn template(&mut self, i: usize, b: u8) -> Option<usize> {
         match b {
             b'\\' => Some(i + 2),
             b'`' => {
-                self.depth -= 1;
+                self.open.pop();
                 // Closing a template ends an operand.
                 self.prev = b')';
                 Some(i + 1)
             }
             b'$' if self.rest.get(i + 1) == Some(&b'{') => {
-                self.push(b'{')?;
+                self.open.push(b'{').ok()?;
                 self.prev = b'{';
                 Some(i + 2)
             }
@@ -118,15 +106,15 @@ impl Expr<'_> {
         let comment = tail.starts_with(b"//") || tail.starts_with(b"/*");
         let next = match b {
             b'{' => {
-                self.push(b'{')?;
+                self.open.push(b'{').ok()?;
                 i + 1
             }
             b'}' => {
-                self.depth -= 1;
+                self.open.pop();
                 i + 1
             }
             b'`' => {
-                self.push(b'`')?;
+                self.open.push(b'`').ok()?;
                 i + 1
             }
             b'"' | b'\'' => i + quoted_len(tail)?,

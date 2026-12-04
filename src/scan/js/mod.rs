@@ -17,7 +17,8 @@ use crate::{
     bytes::{leading, trim_start},
     cursor::{Cursor, Run, is_ident_byte, is_word_start},
     emit::{Emitter, Gap, Kind},
-    scan::{Anomaly, Scan},
+    scan::{Anomaly, Lexer},
+    stack::Stack,
 };
 
 /// Deepest bracket, template and JSX nesting tracked.
@@ -174,21 +175,19 @@ pub fn run(
     dialect: Dialect,
     emit: &mut Emitter<'_>,
 ) -> Result<(), Anomaly> {
-    let mut js = Js {
+    Js {
         cur: Cursor::new(src),
         emit,
         run: Run::default(),
         dialect,
         prev: Prev::Start,
-        stack: [Frame::Bracket; MAX_DEPTH],
+        stack: Stack::new(Frame::Bracket),
         levels: [Level::default(); MAX_DEPTH + 1],
-        len: 0,
         fresh: true,
         chunk: 0,
         specifier: false,
-    };
-    js.hashbang();
-    js.scan()
+    }
+    .scan()
 }
 
 struct Js<'a, 'e, 'o> {
@@ -197,10 +196,10 @@ struct Js<'a, 'e, 'o> {
     run: Run,
     dialect: Dialect,
     prev: Prev,
-    stack: [Frame; MAX_DEPTH],
-    /// `levels[len]` belongs to the innermost frame, `levels[0]` to the top.
+    stack: Stack<Frame, MAX_DEPTH>,
+    /// `levels[n]` belongs to the frame `n` deep, `levels[0]` to the top
+    /// level.
     levels: [Level; MAX_DEPTH + 1],
-    len: usize,
     /// Only whitespace and comments precede the cursor on its line.
     fresh: bool,
     /// Start of the template text not yet emitted.
@@ -210,33 +209,42 @@ struct Js<'a, 'e, 'o> {
     specifier: bool,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for Js<'a, '_, 'o> {
+impl<'a, 'o> Lexer<'a, 'o> for Js<'a, '_, 'o> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
-    }
-
-    fn finish(&mut self) -> Result<(), Anomaly> {
-        if self.len == 0 {
-            Ok(())
-        } else {
-            Err(Anomaly::Unclosed)
-        }
-    }
-
-    /// Reads the token at the cursor by what the innermost frame holds.
-    fn step(&mut self, b: u8) -> Result<(), Anomaly> {
-        match self.top() {
-            Some(Frame::Template) => self.template(),
-            Some(Frame::JsxTag { closing, angle }) => {
-                self.jsx_tag(b, closing, angle)
-            }
-            Some(Frame::JsxText) => self.jsx_text(),
-            _ => self.code(b),
-        }
     }
 }
 
 impl Js<'_, '_, '_> {
+    /// Reads every token by what the innermost frame holds. This is the
+    /// loop of the shared `Scan` driver with the frame dispatch written in
+    /// it, since in a separate `step` the dispatch no longer compiles
+    /// together with `code`, which slows this scanner by several percent.
+    fn scan(&mut self) -> Result<(), Anomaly> {
+        self.hashbang();
+        for _ in 0..=self.cur.src_len() {
+            let Some(b) = self.cur.peek() else {
+                self.flush();
+                return if self.stack.is_empty() {
+                    Ok(())
+                } else {
+                    Err(Anomaly::Unclosed)
+                };
+            };
+            let before = self.cur.pos();
+            match self.stack.top() {
+                Some(Frame::Template) => self.template()?,
+                Some(Frame::JsxTag { closing, angle }) => {
+                    self.jsx_tag(b, closing, angle)?;
+                }
+                Some(Frame::JsxText) => self.jsx_text()?,
+                _ => self.code(b)?,
+            }
+            debug_assert!(self.cur.pos() > before, "scanner must advance");
+        }
+        Err(Anomaly::Stalled)
+    }
+
     fn hashbang(&mut self) {
         if self.cur.at(b"#!") {
             self.cur.set(self.line_end());
@@ -458,7 +466,7 @@ impl Js<'_, '_, '_> {
             (Some(b'`'), _) => {
                 self.cur.bump(1);
                 self.emit.literal(self.cur.since(self.chunk));
-                self.pop();
+                self.stack.pop();
                 self.prev = Prev::Operand;
             }
             (Some(b'$'), Some(b'{')) => {
@@ -503,7 +511,7 @@ impl Js<'_, '_, '_> {
     }
 
     fn close(&mut self, b: u8) -> Result<(), Anomaly> {
-        let frame = self.top().ok_or(Anomaly::Unbalanced)?;
+        let frame = self.stack.top().ok_or(Anomaly::Unbalanced)?;
         self.prev = match (b, frame) {
             (b')', Frame::Paren { control: true }) => Prev::CloseControl,
             (b')', Frame::Paren { control: false })
@@ -515,14 +523,14 @@ impl Js<'_, '_, '_> {
             (b'}', Frame::Brace(Brace::Block)) => Prev::CloseBlock,
             (b'}', Frame::Brace(Brace::Subst)) => {
                 self.flush();
-                self.pop();
+                self.stack.pop();
                 self.chunk = self.cur.pos();
                 self.cur.bump(1);
                 return Ok(());
             }
             _ => return Err(Anomaly::Unbalanced),
         };
-        self.pop();
+        self.stack.pop();
         self.run.eat(&mut self.cur, 1);
         Ok(())
     }
@@ -655,7 +663,7 @@ impl Js<'_, '_, '_> {
             self.begin_type(true);
             return Prev::Key;
         }
-        match self.top() {
+        match self.stack.top() {
             Some(Frame::Paren { .. } | Frame::Bracket) => {
                 self.begin_type(false);
                 Prev::Key
@@ -673,13 +681,9 @@ impl Js<'_, '_, '_> {
         }
     }
 
-    fn top(&self) -> Option<Frame> {
-        self.stack.get(self.len.checked_sub(1)?).copied()
-    }
-
+    /// Enters `frame`, whose level starts afresh.
     fn push(&mut self, frame: Frame) -> Result<(), Anomaly> {
-        *self.stack.get_mut(self.len).ok_or(Anomaly::TooDeep)? = frame;
-        self.len += 1;
+        self.stack.push(frame)?;
         if let Some(level) = self.level_mut() {
             *level = Level::default();
         }
@@ -687,11 +691,14 @@ impl Js<'_, '_, '_> {
     }
 
     fn level(&self) -> Level {
-        self.levels.get(self.len).copied().unwrap_or_default()
+        self.levels
+            .get(self.stack.len())
+            .copied()
+            .unwrap_or_default()
     }
 
     fn level_mut(&mut self) -> Option<&mut Level> {
-        self.levels.get_mut(self.len)
+        self.levels.get_mut(self.stack.len())
     }
 
     fn set_body(&mut self, body: bool) {
@@ -726,15 +733,9 @@ impl Js<'_, '_, '_> {
             .is_some_and(|s| !s.first().is_some_and(|&b| is_ident_byte(b)))
     }
 
-    const fn pop(&mut self) {
-        self.len = self.len.saturating_sub(1);
-    }
-
     fn replace_top(&mut self, frame: Frame) {
-        if let Some(slot) =
-            self.len.checked_sub(1).and_then(|i| self.stack.get_mut(i))
-        {
-            *slot = frame;
+        if let Some(top) = self.stack.top_mut() {
+            *top = frame;
         }
     }
 }

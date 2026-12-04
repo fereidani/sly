@@ -14,6 +14,7 @@ use crate::{
         utf8_width,
     },
     scan::Anomaly,
+    stack::{self, Step},
 };
 
 /// Deepest nesting of strings inside embedded code.
@@ -647,56 +648,20 @@ fn skip_frames(
     t: &Table,
     first: Frame,
 ) -> Result<bool, Anomaly> {
-    let mut stack = [first; MAX_DEPTH];
-    let mut len: usize = 1;
-    for _ in 0..=cur.remaining() {
-        let Some(frame) =
-            len.checked_sub(1).and_then(|i| stack.get(i).copied())
-        else {
-            return Ok(true);
-        };
-        let step = match frame {
-            Frame::Text(i) => text(cur, t, i),
-            Frame::Code { interp, depth } => code(cur, t, interp, depth),
-        };
-        match step {
-            Step::Stay => {}
-            Step::Open => return Ok(false),
-            Step::Ambiguous => return Err(Anomaly::AmbiguousLiteral),
-            Step::Pop => len -= 1,
-            Step::Push(next) => {
-                *stack.get_mut(len).ok_or(Anomaly::TooDeep)? = next;
-                len += 1;
-            }
-            Step::Depth(depth) => {
-                if let Some(Frame::Code { depth: d, .. }) =
-                    len.checked_sub(1).and_then(|i| stack.get_mut(i))
-                {
-                    *d = depth;
-                }
-            }
-        }
-        if len == 0 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-enum Step {
-    Stay,
-    Open,
-    /// The dialects disagree on where the string ends.
-    Ambiguous,
-    Pop,
-    Push(Frame),
-    Depth(u32),
+    stack::skip_frames::<_, MAX_DEPTH>(cur, first, |cur, frame| match frame {
+        Frame::Text(i) => text(cur, t, *i),
+        Frame::Code { interp, depth } => code(cur, t, *interp, depth),
+    })
 }
 
 /// One step inside the text of string form `i`.
-fn text(cur: &mut Cursor<'_>, t: &Table, i: usize) -> Step {
+fn text(
+    cur: &mut Cursor<'_>,
+    t: &Table,
+    i: usize,
+) -> Result<Step<Frame>, Anomaly> {
     let Some(rule) = t.strings.get(i) else {
-        return Step::Pop;
+        return Ok(Step::Pop);
     };
     let close = rule.quote();
     let backslash = matches!(rule.escape, Escape::Backslash | Escape::Both);
@@ -709,7 +674,7 @@ fn text(cur: &mut Cursor<'_>, t: &Table, i: usize) -> Step {
             || rule.interp.iter().any(|x| x.open.first() == Some(&b))
     }) else {
         cur.bump(rest.len());
-        return Step::Open;
+        return Ok(Step::Open);
     };
     cur.bump(n);
     let here = cur.rest();
@@ -718,13 +683,13 @@ fn text(cur: &mut Cursor<'_>, t: &Table, i: usize) -> Step {
         let single = interp.open.len() == 1;
         if single && here.get(1) == interp.open.first() {
             cur.bump(2);
-            return Step::Stay;
+            return Ok(Step::Stay);
         }
         cur.bump(interp.open.len());
-        return Step::Push(Frame::Code {
+        return Ok(Step::Push(Frame::Code {
             interp: *interp,
             depth: 0,
-        });
+        }));
     }
     match here.first() {
         Some(b'\\') if backslash => {
@@ -733,7 +698,7 @@ fn text(cur: &mut Cursor<'_>, t: &Table, i: usize) -> Step {
                 None => escape(cur, rule),
             }
         }
-        Some(b'\n' | b'\r') if !rule.multiline => Step::Open,
+        Some(b'\n' | b'\r') if !rule.multiline => Ok(Step::Open),
         _ if here.starts_with(rule.close)
             && (!rule.line_closer || starts_line(cur.slice(0, cur.pos()))) =>
         {
@@ -742,23 +707,23 @@ fn text(cur: &mut Cursor<'_>, t: &Table, i: usize) -> Step {
                 .is_some_and(|r| r.starts_with(rule.close));
             if doubled && twice {
                 cur.bump(2 * rule.close.len());
-                return Step::Stay;
+                return Ok(Step::Stay);
             }
             cur.bump(rule.close.len());
             if rule.greedy {
                 cur.eat_while(|b| b == close);
             }
-            Step::Pop
+            Ok(Step::Pop)
         }
         _ => {
             cur.bump(1);
-            Step::Stay
+            Ok(Step::Stay)
         }
     }
 }
 
 /// One step at a backslash inside the text of string form `rule`.
-fn escape(cur: &mut Cursor<'_>, rule: &Str) -> Step {
+fn escape(cur: &mut Cursor<'_>, rule: &Str) -> Result<Step<Frame>, Anomaly> {
     let close = rule.quote();
     let here = cur.rest();
     cur.bump(1);
@@ -777,7 +742,7 @@ fn escape(cur: &mut Cursor<'_>, rule: &Str) -> Step {
     } else if ends {
         let after = here.get(2..).unwrap_or_default();
         if closes_on_line(after, close, true) {
-            return Step::Ambiguous;
+            return Err(Anomaly::AmbiguousLiteral);
         }
     } else {
         // Standard SQL reads `\''` as a backslash and a doubled quote,
@@ -788,16 +753,21 @@ fn escape(cur: &mut Cursor<'_>, rule: &Str) -> Step {
             && here.get(2) == Some(&close)
             && closes_on_line(plain, close, false)
         {
-            return Step::Ambiguous;
+            return Err(Anomaly::AmbiguousLiteral);
         }
         cur.skip_escaped();
     }
-    Step::Stay
+    Ok(Step::Stay)
 }
 
 /// One step at a Java unicode escape of `len` bytes for `ch` inside the
 /// text of string form `rule`.
-fn unicode_char(cur: &mut Cursor<'_>, rule: &Str, len: usize, ch: u32) -> Step {
+fn unicode_char(
+    cur: &mut Cursor<'_>,
+    rule: &Str,
+    len: usize,
+    ch: u32,
+) -> Result<Step<Frame>, Anomaly> {
     cur.bump(len);
     if ch == u32::from(b'\\') {
         // The escape sequence it starts takes the next character, which
@@ -806,13 +776,15 @@ fn unicode_char(cur: &mut Cursor<'_>, rule: &Str, len: usize, ch: u32) -> Step {
             Some((next, _)) => cur.bump(next),
             None => cur.skip_escaped(),
         }
-        return Step::Stay;
+        return Ok(Step::Stay);
     }
     match rule.close {
-        [close] if ch == u32::from(*close) => Step::Pop,
+        [close] if ch == u32::from(*close) => Ok(Step::Pop),
         // A text block closed partly by escapes is not followed.
-        [close, ..] if ch == u32::from(*close) => Step::Ambiguous,
-        _ => Step::Stay,
+        [close, ..] if ch == u32::from(*close) => {
+            Err(Anomaly::AmbiguousLiteral)
+        }
+        _ => Ok(Step::Stay),
     }
 }
 
@@ -866,33 +838,38 @@ fn closes_on_line(rest: &[u8], close: u8, backslash: bool) -> bool {
 }
 
 /// One step inside embedded code.
-fn code(cur: &mut Cursor<'_>, t: &Table, interp: Interp, depth: u32) -> Step {
+fn code(
+    cur: &mut Cursor<'_>,
+    t: &Table,
+    interp: Interp,
+    depth: &mut u32,
+) -> Result<Step<Frame>, Anomaly> {
     let rest = cur.rest();
     let prev = cur.prev();
     let Some(&b) = rest.first() else {
-        return Step::Open;
+        return Ok(Step::Open);
     };
-    if b == interp.close && depth == 0 {
+    if b == interp.close && *depth == 0 {
         cur.bump(1);
-        return Step::Pop;
+        return Ok(Step::Pop);
     }
-    if interp.format && b == b':' && depth == 0 {
+    if interp.format && b == b':' && *depth == 0 {
         let Some(n) = memchr(interp.close, rest) else {
             cur.bump(rest.len());
-            return Step::Open;
+            return Ok(Step::Open);
         };
         cur.bump(n + 1);
-        return Step::Pop;
+        return Ok(Step::Pop);
     }
     match super::skip_comment(cur, t) {
-        Ok(Some((_, true))) => return Step::Stay,
-        Ok(Some((_, false))) => return Step::Open,
+        Ok(Some((_, true))) => return Ok(Step::Stay),
+        Ok(Some((_, false))) => return Ok(Step::Open),
         Ok(None) => {}
-        Err(_) => return Step::Ambiguous,
+        Err(_) => return Err(Anomaly::AmbiguousLiteral),
     }
     if t.char_prefix == Some(b) && !prev.is_some_and(is_word_byte) {
         cur.bump(char_len(rest));
-        return Step::Stay;
+        return Ok(Step::Stay);
     }
     if let Some((i, s)) = t
         .strings
@@ -901,7 +878,7 @@ fn code(cur: &mut Cursor<'_>, t: &Table, interp: Interp, depth: u32) -> Step {
         .find(|(_, s)| !s.counted && opens(s, rest, prev))
     {
         cur.bump(s.open.len());
-        return Step::Push(Frame::Text(i));
+        return Ok(Step::Push(Frame::Text(i)));
     }
     cur.bump(1);
     // A format string starts only outside every kind of bracket.
@@ -914,12 +891,11 @@ fn code(cur: &mut Cursor<'_>, t: &Table, interp: Interp, depth: u32) -> Step {
         (b == interp.bracket, b == interp.close)
     };
     if closer {
-        Step::Depth(depth.saturating_sub(1))
+        *depth = depth.saturating_sub(1);
     } else if opener {
-        Step::Depth(depth.saturating_add(1))
-    } else {
-        Step::Stay
+        *depth = depth.saturating_add(1);
     }
+    Ok(Step::Stay)
 }
 
 /// Length of the character literal that a prefix such as Elixir `?`

@@ -14,7 +14,7 @@ use crate::{
         ByteSet, Cursor, Run, byte_set, is_word_byte, is_word_start, utf8_width,
     },
     emit::{Emitter, Gap, Kind},
-    scan::{Anomaly, Scan, is_doc_comment},
+    scan::{Anomaly, Lexer, Scan, is_doc_comment},
 };
 
 /// Compresses Rust source into `emit`.
@@ -49,11 +49,14 @@ struct Rust<'a, 'e, 'o> {
     builtin_until: usize,
 }
 
-impl<'a, 'o> Scan<'a, 'o> for Rust<'a, '_, 'o> {
+impl<'a, 'o> Lexer<'a, 'o> for Rust<'a, '_, 'o> {
     fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
         (&mut self.cur, &mut self.run, self.emit)
     }
+}
 
+impl<'a, 'o> Scan<'a, 'o> for Rust<'a, '_, 'o> {
+    #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         match b {
             b' ' | b'\t' | b'\r' | 0x0B | 0x0C => self.whitespace(),

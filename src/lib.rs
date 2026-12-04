@@ -26,6 +26,7 @@ mod emit;
 pub mod frame;
 pub mod lang;
 pub mod scan;
+mod stack;
 
 pub use crate::{
     compress::{Options, Outcome, compress},
