@@ -102,7 +102,9 @@ impl Shell<'_, '_, '_> {
             }
             b'\'' | b'"' | b'`' => self.quoted(0)?,
             b'$' if next == Some(b'{') => self.quoted(0)?,
-            b'=' if next == Some(b'~') && self.regex_operand() => {}
+            b'=' if next == Some(b'~') && self.regex_operand_next() => {
+                self.regex_operand()?;
+            }
             b'$' if next == Some(b'\'') => self.quoted(1)?,
             b'$' if self.cur.at(b"$((") => {
                 self.arithmetic(1)?;
@@ -165,16 +167,17 @@ impl Shell<'_, '_, '_> {
         Ok(())
     }
 
-    /// The regex operand of `=~` inside `[[ ]]`, copied as one literal:
-    /// it ends at a blank outside parentheses, and `#` or blanks inside
-    /// parentheses are part of it.
-    fn regex_operand(&mut self) -> bool {
-        let rest = self.cur.rest();
-        let spaced =
-            |b: Option<&u8>| b.is_some_and(|&b| b == b' ' || b == b'\t');
-        if !spaced(rest.get(2)) || !word_start(self.cur.prev()) {
-            return false;
-        }
+    /// True if the `=~` at the cursor stands apart from its operands, so
+    /// a regex operand follows it.
+    fn regex_operand_next(&self) -> bool {
+        self.cur.rest().get(2).is_some_and(|&b| is_blank(b))
+            && word_start(self.cur.prev())
+    }
+
+    /// The regex operand of the `=~` at the cursor, inside `[[ ]]`, copied
+    /// as one literal: it ends at a blank outside parentheses, and `#` or
+    /// blanks inside parentheses are part of it.
+    fn regex_operand(&mut self) -> Result<(), Anomaly> {
         self.code(2);
         self.run.flush(&self.cur, self.emit);
         self.cur.eat_while(is_blank);
@@ -190,7 +193,7 @@ impl Shell<'_, '_, '_> {
                     self.cur.skip_escaped();
                 }
                 Some(b'\'' | b'"') => {
-                    if !skip_quotes(&mut self.cur).unwrap_or(false) {
+                    if !skip_quotes(&mut self.cur)? {
                         break;
                     }
                 }
@@ -205,7 +208,7 @@ impl Shell<'_, '_, '_> {
             }
         }
         self.emit.literal(self.cur.since(start));
-        true
+        Ok(())
     }
 
     /// An extended glob such as `!(a|#b)`, copied with its prefix as one
