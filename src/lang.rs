@@ -171,6 +171,49 @@ pub enum Lang {
     Gml,
 }
 
+/// What the emitter must know of a language's tokens to write them apart
+/// and to join its lines.
+#[derive(Clone, Copy, Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one language"
+)]
+pub(crate) struct Lexis {
+    /// Punctuation that identifiers may contain, such as `$` in
+    /// JavaScript or `.` in R.
+    pub word_bytes: &'static [u8],
+    /// Bytes after which a space must stay even in tight mode, such as the
+    /// Erlang `.` that ends a form only before whitespace.
+    pub space_after: &'static [u8],
+    /// Which line breaks inside brackets may be joined into one line.
+    pub join: Join,
+    /// A lone CR ends a line, except where the language reads it as
+    /// whitespace, as Go, Rust and Odin do, or deletes it, as `cmd.exe`
+    /// does.
+    pub cr_breaks: bool,
+    /// The C preprocessor runs over the code: whitespace inside
+    /// parentheses may reach a string through `#` stringification, and a
+    /// number followed by `.` lexes as one preprocessing number.
+    pub preprocessor: bool,
+    /// A binary operator must have the same spacing on both sides, so
+    /// tight mode keeps every space that may sit beside an operator (Zig).
+    pub spaced_operators: bool,
+    /// A `.` after a numeral continues it, whatever its last digit, as Lua
+    /// reads `0xF..` as one malformed number, so tight mode keeps a space
+    /// between them.
+    pub dotted_numbers: bool,
+    /// Tight mode keeps a float apart from a sign after it, and a sign
+    /// that starts an operand apart from a numeral after it. Odin reads
+    /// `1.0-a` as a subtraction, but tree-sitter-odin, which editors and
+    /// GitHub use to read Odin, takes it for a member access, `1e9-x` for
+    /// an error and `- 1` without its space for a negative literal.
+    pub signed_numbers_apart: bool,
+    /// Words that keep the space after them in tight mode when they start
+    /// a line: tree-sitter-odin reads Odin's `else{` and `where!x` there
+    /// as identifiers.
+    pub line_words: &'static [&'static [u8]],
+}
+
 /// Per-language facts, in [`Lang::ALL`] order.
 #[derive(Clone, Copy, Debug)]
 struct Info {
@@ -179,26 +222,29 @@ struct Info {
     fence: &'static str,
     /// `--tight` keeps the program's meaning.
     tight_safe: bool,
-    /// Punctuation that identifiers may contain, such as `$` in
-    /// JavaScript or `.` in R.
-    word_bytes: &'static [u8],
-    /// Bytes after which a space must stay even in tight mode, such as the
-    /// Erlang `.` that ends a form only before whitespace.
-    space_after: &'static [u8],
-    join: Join,
+    lexis: Lexis,
 }
 
 /// The facts for a language, with the defaults most share: the fence is
-/// the name, tight mode is safe and identifiers hold no punctuation.
+/// the name, tight mode is safe, identifiers hold no punctuation and no
+/// other quirk of [`Lexis`] applies.
 const fn info(lang: Lang, name: &'static str, join: Join) -> Info {
     Info {
         lang,
         name,
         fence: name,
         tight_safe: true,
-        word_bytes: b"",
-        space_after: b"",
-        join,
+        lexis: Lexis {
+            word_bytes: b"",
+            space_after: b"",
+            join,
+            cr_breaks: true,
+            preprocessor: false,
+            spaced_operators: false,
+            dotted_numbers: false,
+            signed_numbers_apart: false,
+            line_words: &[],
+        },
     }
 }
 
@@ -216,28 +262,106 @@ impl Info {
         }
     }
 
-    /// Punctuation that identifiers may contain.
+    /// Sets [`Lexis::word_bytes`].
     const fn word(self, word_bytes: &'static [u8]) -> Self {
-        Self { word_bytes, ..self }
+        Self {
+            lexis: Lexis {
+                word_bytes,
+                ..self.lexis
+            },
+            ..self
+        }
     }
 
-    /// Bytes after which tight mode keeps a space.
+    /// Sets [`Lexis::space_after`].
     const fn space_after(self, space_after: &'static [u8]) -> Self {
         Self {
-            space_after,
+            lexis: Lexis {
+                space_after,
+                ..self.lexis
+            },
+            ..self
+        }
+    }
+
+    /// Clears [`Lexis::cr_breaks`].
+    const fn lone_cr_blank(self) -> Self {
+        Self {
+            lexis: Lexis {
+                cr_breaks: false,
+                ..self.lexis
+            },
+            ..self
+        }
+    }
+
+    /// Sets [`Lexis::preprocessor`].
+    const fn preprocessed(self) -> Self {
+        Self {
+            lexis: Lexis {
+                preprocessor: true,
+                ..self.lexis
+            },
+            ..self
+        }
+    }
+
+    /// Sets [`Lexis::spaced_operators`].
+    const fn spaced_operators(self) -> Self {
+        Self {
+            lexis: Lexis {
+                spaced_operators: true,
+                ..self.lexis
+            },
+            ..self
+        }
+    }
+
+    /// Sets [`Lexis::dotted_numbers`].
+    const fn dotted_numbers(self) -> Self {
+        Self {
+            lexis: Lexis {
+                dotted_numbers: true,
+                ..self.lexis
+            },
+            ..self
+        }
+    }
+
+    /// Sets [`Lexis::signed_numbers_apart`].
+    const fn signed_numbers_apart(self) -> Self {
+        Self {
+            lexis: Lexis {
+                signed_numbers_apart: true,
+                ..self.lexis
+            },
+            ..self
+        }
+    }
+
+    /// Sets [`Lexis::line_words`].
+    const fn line_words(self, line_words: &'static [&'static [u8]]) -> Self {
+        Self {
+            lexis: Lexis {
+                line_words,
+                ..self.lexis
+            },
             ..self
         }
     }
 }
 
 const INFO: [Info; 80] = [
-    info(Lang::Rust, "rust", Join::Brackets),
-    info(Lang::C, "c", Join::Brackets).word(b"$"),
-    info(Lang::Cpp, "cpp", Join::Brackets).word(b"$"),
+    info(Lang::Rust, "rust", Join::Brackets).lone_cr_blank(),
+    info(Lang::C, "c", Join::Brackets).word(b"$").preprocessed(),
+    info(Lang::Cpp, "cpp", Join::Brackets)
+        .word(b"$")
+        .preprocessed(),
     info(Lang::ObjC, "objc", Join::Brackets)
         .fence("objectivec")
-        .word(b"$"),
-    info(Lang::Go, "go", Join::Continued),
+        .word(b"$")
+        .preprocessed(),
+    info(Lang::Go, "go", Join::Continued).lone_cr_blank(),
     info(Lang::Python, "python", Join::AllBrackets),
     info(Lang::Php, "php", Join::Brackets).word(b"$"),
     info(Lang::Js, "js", Join::Brackets)
@@ -261,9 +385,9 @@ const INFO: [Info; 80] = [
     info(Lang::Solidity, "solidity", Join::Brackets)
         .not_tight()
         .word(b"$"),
-    info(Lang::Lua, "lua", Join::Brackets),
-    info(Lang::Luau, "luau", Join::Brackets),
-    info(Lang::Zig, "zig", Join::Brackets),
+    info(Lang::Lua, "lua", Join::Brackets).dotted_numbers(),
+    info(Lang::Luau, "luau", Join::Brackets).dotted_numbers(),
+    info(Lang::Zig, "zig", Join::Brackets).spaced_operators(),
     info(Lang::Sql, "sql", Join::Brackets).word(b"$"),
     info(Lang::Hcl, "hcl", Join::Brackets).word(b"-"),
     info(Lang::R, "r", Join::Brackets).word(b"."),
@@ -326,18 +450,32 @@ const INFO: [Info; 80] = [
         .not_tight()
         .word(b"-"),
     info(Lang::PowerShell, "powershell", Join::Never).not_tight(),
-    info(Lang::Batch, "batch", Join::Never).not_tight(),
+    info(Lang::Batch, "batch", Join::Never)
+        .not_tight()
+        .lone_cr_blank(),
     info(Lang::Lisp, "lisp", Join::Never).not_tight(),
     info(Lang::Scheme, "scheme", Join::Never).not_tight(),
     info(Lang::Elisp, "elisp", Join::Never).not_tight(),
     info(Lang::Clojure, "clojure", Join::Never).not_tight(),
-    info(Lang::Glsl, "glsl", Join::Brackets).word(b"$"),
-    info(Lang::Hlsl, "hlsl", Join::Brackets).word(b"$"),
-    info(Lang::Metal, "metal", Join::Brackets).word(b"$"),
-    info(Lang::Slang, "slang", Join::Brackets).word(b"$"),
+    info(Lang::Glsl, "glsl", Join::Brackets)
+        .word(b"$")
+        .preprocessed(),
+    info(Lang::Hlsl, "hlsl", Join::Brackets)
+        .word(b"$")
+        .preprocessed(),
+    info(Lang::Metal, "metal", Join::Brackets)
+        .word(b"$")
+        .preprocessed(),
+    info(Lang::Slang, "slang", Join::Brackets)
+        .word(b"$")
+        .preprocessed(),
     info(Lang::Wgsl, "wgsl", Join::Brackets),
-    info(Lang::ShaderLab, "shaderlab", Join::Brackets).word(b"$"),
-    info(Lang::GodotShader, "gdshader", Join::Brackets).word(b"$"),
+    info(Lang::ShaderLab, "shaderlab", Join::Brackets)
+        .word(b"$")
+        .preprocessed(),
+    info(Lang::GodotShader, "gdshader", Join::Brackets)
+        .word(b"$")
+        .preprocessed(),
     info(Lang::GdScript, "gdscript", Join::AllBrackets),
     info(Lang::GodotResource, "gdresource", Join::Never),
     info(Lang::Pascal, "pascal", Join::Brackets).word(b"$%&@"),
@@ -348,7 +486,10 @@ const INFO: [Info; 80] = [
     info(Lang::VbScript, "vbscript", Join::Never).word(b"$%&!#@^:"),
     info(Lang::AngelScript, "angelscript", Join::Brackets),
     info(Lang::ActionScript, "actionscript", Join::Brackets).word(b"$"),
-    info(Lang::Odin, "odin", Join::Continued),
+    info(Lang::Odin, "odin", Join::Continued)
+        .lone_cr_blank()
+        .signed_numbers_apart()
+        .line_words(&[b"else", b"where"]),
     info(Lang::Haxe, "haxe", Join::Brackets).word(b"$"),
     info(Lang::Gml, "gml", Join::Brackets)
         .not_tight()
@@ -792,6 +933,11 @@ impl Lang {
         INFO[self as usize]
     }
 
+    /// What the emitter must know of the language's tokens.
+    pub(crate) const fn lexis(self) -> Lexis {
+        self.info().lexis
+    }
+
     /// Canonical name, as accepted on the command line.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -810,83 +956,6 @@ impl Lang {
     #[must_use]
     pub const fn tight_safe(self) -> bool {
         self.info().tight_safe
-    }
-
-    /// Punctuation bytes that identifiers may contain.
-    #[must_use]
-    pub const fn word_bytes(self) -> &'static [u8] {
-        self.info().word_bytes
-    }
-
-    /// Bytes after which tight mode must keep a space.
-    #[must_use]
-    pub const fn space_after(self) -> &'static [u8] {
-        self.info().space_after
-    }
-
-    /// Which line breaks inside brackets may be joined into one line.
-    #[must_use]
-    pub(crate) const fn join(self) -> Join {
-        self.info().join
-    }
-
-    /// True unless the language reads a lone CR as whitespace, as Go,
-    /// Rust and Odin do, or deletes it, as `cmd.exe` does.
-    #[must_use]
-    pub(crate) const fn cr_breaks(self) -> bool {
-        !matches!(self, Self::Go | Self::Rust | Self::Odin | Self::Batch)
-    }
-
-    /// True if the C preprocessor runs over the source.
-    #[must_use]
-    pub(crate) const fn preprocessor(self) -> bool {
-        matches!(
-            self,
-            Self::C
-                | Self::Cpp
-                | Self::ObjC
-                | Self::Glsl
-                | Self::Hlsl
-                | Self::Metal
-                | Self::Slang
-                | Self::ShaderLab
-                | Self::GodotShader
-        )
-    }
-
-    /// True if a binary operator must have the same spacing on both
-    /// sides, so tight mode keeps the spaces around operators.
-    #[must_use]
-    pub(crate) const fn spaced_operators(self) -> bool {
-        matches!(self, Self::Zig)
-    }
-
-    /// True if a `.` after a numeral continues it, whatever its last
-    /// digit, so tight mode keeps a space between them.
-    #[must_use]
-    pub(crate) const fn dotted_numbers(self) -> bool {
-        matches!(self, Self::Lua | Self::Luau)
-    }
-
-    /// True if tight mode keeps a float apart from a sign after it, and a
-    /// sign that starts an operand apart from a numeral after it. Odin
-    /// reads `1.0-a` as a subtraction, but tree-sitter-odin, which editors
-    /// and GitHub use to read Odin, takes it for a member access, `1e9-x`
-    /// for an error and `- 1` without its space for a negative literal.
-    #[must_use]
-    pub(crate) const fn signed_numbers_apart(self) -> bool {
-        matches!(self, Self::Odin)
-    }
-
-    /// Words that keep the space after them in tight mode when they start
-    /// a line: tree-sitter-odin reads Odin's `else{` and `where!x` there
-    /// as identifiers.
-    #[must_use]
-    pub(crate) const fn line_words(self) -> &'static [&'static [u8]] {
-        match self {
-            Self::Odin => &[b"else", b"where"],
-            _ => &[],
-        }
     }
 
     /// Looks up a language by canonical name or alias, ignoring case.

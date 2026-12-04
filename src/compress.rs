@@ -48,15 +48,7 @@ pub fn compress(
     out: &mut Vec<u8>,
 ) -> Outcome {
     let start = out.len();
-    let style = Style {
-        keep_docs: opts.keep_docs,
-        keep_directives: !opts.strip_directives,
-        line_numbers: opts.line_numbers,
-        wants_tight: opts.tight,
-        ..Style::default()
-    }
-    .with_lang(lang);
-    let mut emit = Emitter::new(out, style);
+    let mut emit = Emitter::new(out, Style::new(*opts, lang));
     let scanned = scan::run(lang, src, &mut emit);
     match scanned {
         Ok(()) => {

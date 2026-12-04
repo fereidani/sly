@@ -15,8 +15,9 @@ pub use self::brackets::Branch;
 use self::brackets::{Brackets, Conditionals};
 use crate::{
     bytes::{is_blank, leading, trailing, trim_end, trim_start},
+    compress::Options,
     cursor::is_word_byte,
-    lang::Lang,
+    lang::{Lang, Lexis},
 };
 
 /// What a dropped comment turns into.
@@ -74,69 +75,31 @@ pub enum Join {
     Separated,
 }
 
-/// Output settings for one file.
-#[derive(Clone, Copy, Debug, Default)]
-#[allow(clippy::struct_excessive_bools)]
+/// Output settings for one file: the options, and what the emitter must
+/// know of the language it writes.
+#[derive(Clone, Copy, Debug)]
 pub struct Style {
-    /// Keep [`Kind::Doc`] comments.
-    pub keep_docs: bool,
-    /// Keep [`Kind::Directive`] comments.
-    pub keep_directives: bool,
-    /// Prefix each output line with its input line number.
-    pub line_numbers: bool,
-    /// Tight mode was asked for; [`Style::tight`] says whether the
-    /// current language allows it.
-    pub wants_tight: bool,
-    /// Drop spaces that no token needs.
-    pub tight: bool,
-    /// Punctuation that belongs to identifiers, such as `$` in JavaScript.
-    pub word_bytes: &'static [u8],
-    /// Bytes after which a space stays in tight mode.
-    pub space_after: &'static [u8],
-    /// Line breaks that may be joined inside brackets.
-    pub join: Join,
-    /// A lone CR ends a line, as it does for every scanner except those
-    /// of languages that read it as whitespace.
-    pub cr_breaks: bool,
-    /// The C preprocessor runs over the code: whitespace inside
-    /// parentheses may reach a string through `#` stringification, and a
-    /// number followed by `.` lexes as one preprocessing number.
-    pub preprocessor: bool,
-    /// Tight mode keeps every space that may sit beside an operator,
-    /// because the language rejects a binary operator spaced on one side
-    /// only (Zig).
-    pub spaced_operators: bool,
-    /// A `.` continues any numeral, as Lua reads `0xF..` as one malformed
-    /// number.
-    pub dotted_numbers: bool,
-    /// Tight mode keeps a float apart from a sign after it, and a sign
-    /// that starts an operand apart from a numeral, for readers such as
-    /// tree-sitter-odin that take `1.0-a` for something else.
-    pub signed_numbers_apart: bool,
-    /// Words that keep the space after them in tight mode when they start
-    /// a line.
-    pub line_words: &'static [&'static [u8]],
+    options: Options,
+    /// Drop spaces that no token needs: tight mode was asked for and keeps
+    /// the language's meaning.
+    tight: bool,
+    lexis: Lexis,
 }
 
 impl Style {
-    /// These settings with the lexis of `lang`, for a file in that
-    /// language or for code embedded in another, such as a script inside
-    /// HTML.
+    /// The settings `options` give for code in `lang`.
+    pub const fn new(options: Options, lang: Lang) -> Self {
+        Self {
+            options,
+            tight: options.tight && lang.tight_safe(),
+            lexis: lang.lexis(),
+        }
+    }
+
+    /// These settings for code in `lang`, such as a script inside HTML.
     #[must_use]
     pub const fn with_lang(self, lang: Lang) -> Self {
-        Self {
-            tight: self.wants_tight && lang.tight_safe(),
-            word_bytes: lang.word_bytes(),
-            space_after: lang.space_after(),
-            join: lang.join(),
-            cr_breaks: lang.cr_breaks(),
-            preprocessor: lang.preprocessor(),
-            spaced_operators: lang.spaced_operators(),
-            dotted_numbers: lang.dotted_numbers(),
-            signed_numbers_apart: lang.signed_numbers_apart(),
-            line_words: lang.line_words(),
-            ..self
-        }
+        Self::new(self.options, lang)
     }
 }
 
@@ -328,7 +291,7 @@ impl<'o> Emitter<'o> {
         self.set_last(text);
         self.last_class = self.classify(last);
         self.exact_tail = false;
-        if self.style.join != Join::Never || self.brackets.loose() {
+        if self.style.lexis.join != Join::Never || self.brackets.loose() {
             self.brackets.track(text);
         }
     }
@@ -474,8 +437,8 @@ impl<'o> Emitter<'o> {
     pub const fn keeps(&self, kind: Kind) -> bool {
         match kind {
             Kind::Plain => false,
-            Kind::Doc => self.style.keep_docs,
-            Kind::Directive => self.style.keep_directives,
+            Kind::Doc => self.style.options.keep_docs,
+            Kind::Directive => !self.style.options.strip_directives,
             Kind::Required => true,
         }
     }
@@ -553,7 +516,7 @@ impl<'o> Emitter<'o> {
             return false;
         };
         let inside = matches!(open, b'(' | b'[');
-        match self.style.join {
+        match self.style.lexis.join {
             Join::Never => false,
             Join::Brackets => inside,
             Join::AllBrackets => true,
@@ -677,7 +640,7 @@ impl<'o> Emitter<'o> {
     /// True if whitespace here may reach a string: inside parentheses
     /// any token may be a macro argument that `#` stringifies.
     fn spacing_visible(&self) -> bool {
-        self.style.preprocessor && self.brackets.in_parens()
+        self.style.lexis.preprocessor && self.brackets.in_parens()
     }
 
     /// True if a space must separate the last byte from `next`. Outside
@@ -689,7 +652,7 @@ impl<'o> Emitter<'o> {
         }
         // A preprocessing number takes in a `.` and any word bytes after
         // it, as in `0xe.x` or `1_km.y`.
-        if self.style.preprocessor
+        if self.style.lexis.preprocessor
             && ((next == b'.' && self.last_class == Class::Word)
                 || (self.last == b'.'
                     && self.classify(self.before_last) == Class::Word
@@ -697,11 +660,14 @@ impl<'o> Emitter<'o> {
         {
             return true;
         }
-        if tight && self.style.spaced_operators && self.beside_operator(next) {
+        if tight
+            && self.style.lexis.spaced_operators
+            && self.beside_operator(next)
+        {
             return true;
         }
         if tight
-            && ((self.style.signed_numbers_apart
+            && ((self.style.lexis.signed_numbers_apart
                 && self.sign_beside_numeral(next))
                 || self.on_line_word())
         {
@@ -712,7 +678,7 @@ impl<'o> Emitter<'o> {
         // `[[` or `[=` opens a long string.
         // A float with a trailing dot, as in `1. as`, would run into the
         // word after it.
-        if self.style.space_after.contains(&self.last)
+        if self.style.lexis.space_after.contains(&self.last)
             || (self.last == b'.'
                 && self.before_last.is_ascii_digit()
                 && self.classify(next) == Class::Word)
@@ -733,7 +699,7 @@ impl<'o> Emitter<'o> {
                 (self.last.is_ascii_digit() && next == b'.')
                     || (self.last == b'.' && next.is_ascii_digit())
                     || (next == b'.'
-                        && self.style.dotted_numbers
+                        && self.style.lexis.dotted_numbers
                         && self.ends_with_numeral())
             }
         }
@@ -778,7 +744,7 @@ impl<'o> Emitter<'o> {
     fn css_name(&self, b: u8) -> bool {
         b.is_ascii_alphanumeric()
             || matches!(b, b'_' | b'-' | b'\\' | 0x80..=0xFF)
-            || self.style.word_bytes.contains(&b)
+            || self.style.lexis.word_bytes.contains(&b)
     }
 
     /// True if a float ends the output and `next` is a sign, or a sign that
@@ -803,16 +769,16 @@ impl<'o> Emitter<'o> {
     /// True if the output's current line holds one of the style's line
     /// words and nothing else, but for its line number.
     fn on_line_word(&self) -> bool {
-        if self.style.line_words.is_empty() {
+        if self.style.lexis.line_words.is_empty() {
             return false;
         }
         let start = memrchr(b'\n', self.out).map_or(0, |i| i + 1);
         let mut line = self.out.get(start..).unwrap_or_default();
-        if self.style.line_numbers {
+        if self.style.options.line_numbers {
             let digits = leading(line, |b| b.is_ascii_digit());
             line = line.get(digits + 1..).unwrap_or_default();
         }
-        self.style.line_words.contains(&line)
+        self.style.lexis.line_words.contains(&line)
     }
 
     /// True if the output ends with a decimal float, one with a `.` or an
@@ -869,7 +835,7 @@ impl<'o> Emitter<'o> {
             | b'`'
             | b'\\'
             | 0x80..=0xFF => Class::Word,
-            _ if self.style.word_bytes.contains(&b) => Class::Word,
+            _ if self.style.lexis.word_bytes.contains(&b) => Class::Word,
             b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b';' => {
                 Class::Delim
             }
@@ -881,7 +847,7 @@ impl<'o> Emitter<'o> {
     /// when the language reads a lone CR as a line break.
     fn count_lines(&self, text: &[u8]) -> u32 {
         let lf = memchr_iter(b'\n', text).count();
-        let cr = if self.style.cr_breaks {
+        let cr = if self.style.lexis.cr_breaks {
             memchr_iter(b'\r', text)
                 .filter(|&i| text.get(i + 1) != Some(&b'\n'))
                 .count()
@@ -894,7 +860,7 @@ impl<'o> Emitter<'o> {
     /// Writes the input line number that starts an output line, if
     /// asked for.
     fn number_line(&mut self) {
-        if self.style.line_numbers {
+        if self.style.options.line_numbers {
             push_decimal(self.out, u64::from(self.line));
             self.out.push(b'|');
         }
