@@ -519,17 +519,6 @@ pub const TOML: Table = Table {
     ..BASE
 };
 
-/// Ruby's quoted strings, for the Ruby scanner: double quotes and
-/// backticks hold `#{...}` code that may itself contain strings.
-pub const RUBY_STRINGS: Table = Table {
-    strings: &[
-        with_interp(multiline(b"\"", b"\"", Escape::Backslash), HASH_BRACE),
-        with_interp(multiline(b"`", b"`", Escape::Backslash), HASH_BRACE),
-        multiline(b"'", b"'", Escape::Backslash),
-    ],
-    ..BASE
-};
-
 /// Visual Basic strings, for the Visual Basic scanner: `""` stands for a
 /// quote. VB.NET strings may span lines and `$"..."` holds `{...}` code;
 /// the last form is the single-line string of VBA and `VBScript`.

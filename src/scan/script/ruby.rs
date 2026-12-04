@@ -4,15 +4,12 @@
 use crate::{
     bytes::{is_blank, trim_start},
     cursor::{Cursor, closing_bracket},
-    scan::{
-        Anomaly,
-        table::{skip_form, specs::RUBY_STRINGS},
-    },
+    scan::Anomaly,
 };
 
 /// Skips the body of an interpolating literal whose opening delimiter
-/// `open` is consumed, as in `%Q{...}`, `%r[...]` or `/.../`. Brackets
-/// nest, and the code of `#{...}` may hold the delimiter, as in
+/// `open` is consumed, as in `"..."`, `%Q{...}`, `%r[...]` or `/.../`.
+/// Brackets nest, and the code of `#{...}` may hold the delimiter, as in
 /// `%Q{#{"}"}}`. Returns whether the closing delimiter was found.
 ///
 /// # Errors
@@ -216,18 +213,18 @@ impl Percent {
     }
 }
 
-/// Skips a string opened by the quote `quote` at the cursor.
+/// Skips a string opened by the quote `quote` at the cursor. Double
+/// quotes and backticks hold `#{...}` code; single quotes hold none.
 ///
 /// # Errors
 ///
 /// Returns an [`Anomaly`] when literals nest too deeply inside its code.
 pub fn skip_string(cur: &mut Cursor<'_>, quote: u8) -> Result<bool, Anomaly> {
-    let rule = match quote {
-        b'"' => 0,
-        b'`' => 1,
-        _ => 2,
-    };
-    skip_form(cur, &RUBY_STRINGS, rule)
+    cur.bump(1);
+    if quote == b'\'' {
+        return Ok(cur.skip_quoted(quote, true, true));
+    }
+    skip_interpolated(cur, quote)
 }
 
 /// True if the `<` at the cursor may open a heredoc, as in `<<~EOS`.

@@ -513,6 +513,17 @@ fn ruby_keyword_right_after_a_closing_bracket_is_read() {
 }
 
 #[test]
+fn ruby_interpolation_in_quoted_strings_reads_nested_literals() {
+    // The code in `#{...}` reads as code in every interpolating literal:
+    // regexes, `%` literals and character literals may hold the quote.
+    let src = "a = \"#{x.sub(/}\"/, \"\")}\" # c\nb = \"#{?\"}\" # c\nc = `#{x.sub(%r{`}, \"\")}` # c\n";
+    assert_eq!(
+        squeeze(Lang::Ruby, src),
+        "a = \"#{x.sub(/}\"/, \"\")}\"\nb = \"#{?\"}\"\nc = `#{x.sub(%r{`}, \"\")}`\n"
+    );
+}
+
+#[test]
 fn ruby_end_marker_with_trailing_blanks_stays_an_identifier() {
     let src = "x = 1\n__END__ \n# c\n";
     assert_eq!(squeeze(Lang::Ruby, src), "x = 1\n__END__ \n");
