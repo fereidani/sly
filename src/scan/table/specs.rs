@@ -3,7 +3,7 @@
 use super::{BASE, Block, Escape, Interp, Layout, Line, Nesting, Str, Table};
 use crate::{
     bytes::{leading, strip_word},
-    cursor::{BOM, is_word_byte, is_word_start},
+    cursor::{BOM, Cursor, is_word_byte, is_word_start},
     emit::{Gap, Kind},
     scan::{Anomaly, is_doc_comment},
 };
@@ -717,32 +717,22 @@ const PASCAL_STARTS: &[&[u8]] = &[
 /// braces Pascal would read as comments. Puppet's `class name {`,
 /// `package {` and `::` names are told apart from Pascal's.
 fn pascal_unit(src: &[u8]) -> Result<(), Anomaly> {
-    let mut rest = src.strip_prefix(BOM).unwrap_or(src);
-    if rest.starts_with(b"#!") {
-        let end = memchr::memchr(b'\n', rest).unwrap_or(rest.len());
-        rest = rest.get(end..).unwrap_or_default();
+    let mut cur = Cursor::new(src);
+    if cur.at(BOM) {
+        cur.bump(BOM.len());
+    }
+    if cur.at(b"#!") {
+        cur.set(cur.line_end(false));
     }
     for _ in 0..src.len() {
-        rest = rest.trim_ascii_start();
-        let close: &[u8] = if rest.starts_with(b"//") {
-            b"\n"
-        } else if rest.starts_with(b"{") {
-            b"}"
-        } else if rest.starts_with(b"(*") {
-            b"*)"
-        } else {
-            break;
-        };
-        let Some(end) = memchr::memmem::find(rest, close) else {
-            return Err(Anomaly::UnterminatedComment);
-        };
-        let open = if close == b"}" { &b"{"[..] } else { b"(*" };
-        let body = rest.get(1..end).unwrap_or_default();
-        if close != b"\n" && memchr::memmem::find(body, open).is_some() {
-            return Err(Anomaly::AmbiguousComment);
+        cur.eat_while(|b| b.is_ascii_whitespace());
+        match super::skip_comment(&mut cur, &PASCAL)? {
+            Some(true) => {}
+            Some(false) => return Err(Anomaly::UnterminatedComment),
+            None => break,
         }
-        rest = rest.get(end + close.len()..).unwrap_or_default();
     }
+    let rest = cur.rest();
     if rest.is_empty() {
         return Ok(());
     }

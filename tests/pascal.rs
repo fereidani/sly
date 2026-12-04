@@ -53,6 +53,15 @@ fn comments_holding_their_own_opener_are_refused() {
 }
 
 #[test]
+fn header_comments_end_where_pascal_ends_them() {
+    // `(*)` opens a comment that only the later `*)` closes, and a line
+    // comment may end the file without a line break.
+    let src = "(*) note *)\nunit Foo;\nbegin end.\n";
+    assert_eq!(squeeze(Lang::Pascal, src), "unit Foo;\nbegin end.\n");
+    assert_eq!(squeeze(Lang::Pascal, "// header"), "");
+}
+
+#[test]
 fn puppet_manifests_named_pp_are_refused() {
     let src = "# Manages a file.\nclass foo {\n  file { '/tmp/x': ensure => present }\n}\n";
     assert_eq!(refused(src), Some(Anomaly::OtherLanguage));
