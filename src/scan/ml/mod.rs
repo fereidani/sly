@@ -41,8 +41,7 @@ pub fn run(
         dialect,
         code_end: usize::MAX,
         bol: 0,
-        fresh: true,
-        wrote: false,
+        out: Out::Empty,
         lines: Lines::None,
         after_doc: false,
     };
@@ -52,6 +51,17 @@ pub fn run(
         Dialect::FSharp => ml.fsharp_prelude(src)?,
     }
     ml.scan()
+}
+
+/// What the output holds so far, which OCaml needs at its line starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Out {
+    /// Nothing.
+    Empty,
+    /// Something, and nothing yet on the current line.
+    LineStart,
+    /// Something on the current line.
+    Inline,
 }
 
 /// Line breaks since the last token or comment, as the OCaml lexer counts
@@ -64,7 +74,6 @@ enum Lines {
     Blank,
 }
 
-#[allow(clippy::struct_excessive_bools)]
 struct Ml<'a, 'e, 'o> {
     cur: Cursor<'a>,
     emit: &'e mut Emitter<'o>,
@@ -75,10 +84,7 @@ struct Ml<'a, 'e, 'o> {
     code_end: usize,
     /// Offset where the lexer's current line begins.
     bol: usize,
-    /// Nothing has been written on the current output line.
-    fresh: bool,
-    /// Something has been written to the output.
-    wrote: bool,
+    out: Out,
     lines: Lines,
     /// A kept documentation comment came after the last token.
     after_doc: bool,
@@ -139,7 +145,7 @@ impl Ml<'_, '_, '_> {
         self.cur.bump(width);
         self.bol = self.cur.pos();
         self.emit.newline();
-        self.fresh = true;
+        self.new_line();
         self.lines = match self.lines {
             Lines::None => Lines::One,
             Lines::One | Lines::Blank => Lines::Blank,
@@ -166,7 +172,7 @@ impl Ml<'_, '_, '_> {
     /// `'` after an identifier byte belongs to the identifier.
     fn code(&mut self) {
         let start = self.cur.pos();
-        let fresh = self.fresh;
+        let fresh = self.out != Out::Inline;
         if self.code_end != start {
             self.before_token();
         }
@@ -210,14 +216,24 @@ impl Ml<'_, '_, '_> {
         }
         self.after_doc = false;
         self.lines = Lines::None;
-        self.fresh = false;
-        self.wrote = true;
+        self.out = Out::Inline;
+    }
+
+    /// A line break in the output.
+    fn new_line(&mut self) {
+        if self.out == Out::Inline {
+            self.out = Out::LineStart;
+        }
     }
 
     /// Writes a blank line before the next write.
     fn blank_line(&mut self) {
         self.flush();
-        let text: &[u8] = if self.wrote { b"\n" } else { b"\n\n" };
+        let text: &[u8] = if self.out == Out::Empty {
+            b"\n\n"
+        } else {
+            b"\n"
+        };
         self.emit.literal(text);
     }
 
@@ -244,15 +260,13 @@ impl Ml<'_, '_, '_> {
             self.emit.comment(text, kind, gap);
             self.lines = Lines::None;
             self.after_doc = true;
-            self.fresh = false;
-            self.wrote = true;
+            self.out = Out::Inline;
             return;
         }
         if self.emit.keeps(kind) {
-            self.fresh = false;
-            self.wrote = true;
+            self.out = Out::Inline;
         } else if spans {
-            self.fresh = true;
+            self.new_line();
         }
         self.emit.comment(text, kind, gap);
         // The lexer reads a line directive as neither token nor comment.

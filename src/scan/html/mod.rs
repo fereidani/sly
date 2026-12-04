@@ -41,23 +41,13 @@ const RAW: [&[u8]; 12] = [
     b"plaintext",
 ];
 
-/// Compresses an HTML document into `emit`.
-///
-/// # Errors
-///
-/// Returns an [`Anomaly`] when the input cannot be compressed safely; the
-/// caller then copies the file unchanged.
-pub fn run(src: &[u8], emit: &mut Emitter<'_>) -> Result<(), Anomaly> {
-    run_as(src, Dialect::Html, emit)
-}
-
 /// Compresses a document of the given dialect into `emit`.
 ///
 /// # Errors
 ///
 /// Returns an [`Anomaly`] when the input cannot be compressed safely; the
 /// caller then copies the file unchanged.
-pub fn run_as(
+pub fn run(
     src: &[u8],
     dialect: Dialect,
     emit: &mut Emitter<'_>,
@@ -268,10 +258,12 @@ impl Scanner<'_, '_, '_, '_> {
                 self.open_tag(2)?;
             }
             [b'<', c, ..] if c.is_ascii_alphabetic() => self.open_tag(1)?,
+            // A Vue `{{ ... }}`, which ends at the first `}}` as Vue reads
+            // it. Without one it is text.
             [b'{', b'{', ..]
                 if self.m.dialect == Dialect::Vue && self.m.templates > 0 =>
             {
-                self.mustache();
+                self.cur.copy(mustache_len(self.cur.rest()), self.emit);
             }
             [b'{', ..] if self.m.dialect == Dialect::Svelte => self.braced()?,
             _ => {
@@ -287,12 +279,6 @@ impl Scanner<'_, '_, '_, '_> {
             }
         }
         Ok(())
-    }
-
-    /// A Vue `{{ ... }}`, which ends at the first `}}` as Vue reads it.
-    /// Without one it is text.
-    fn mustache(&mut self) {
-        self.cur.copy(mustache_len(self.cur.rest()), self.emit);
     }
 
     /// A Svelte `{...}`, copied as written.

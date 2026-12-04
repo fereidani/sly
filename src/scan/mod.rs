@@ -158,7 +158,7 @@ pub(crate) fn is_doc_comment(text: &[u8]) -> bool {
 /// Returns an [`Anomaly`] when the input cannot be compressed safely; the
 /// caller then copies the file unchanged.
 #[allow(clippy::too_many_lines, reason = "one arm per language")]
-pub fn run(
+pub(crate) fn run(
     lang: Lang,
     src: &[u8],
     emit: &mut Emitter<'_>,
@@ -206,9 +206,9 @@ pub fn run(
         Lang::Css => table::run(src, &specs::CSS, emit),
         Lang::Scss => table::run(src, &specs::SCSS, emit),
         Lang::Less => table::run(src, &specs::LESS, emit),
-        Lang::Vue => html::run_as(src, html::Dialect::Vue, emit),
-        Lang::Svelte => html::run_as(src, html::Dialect::Svelte, emit),
-        Lang::Html => html::run(src, emit),
+        Lang::Vue => html::run(src, html::Dialect::Vue, emit),
+        Lang::Svelte => html::run(src, html::Dialect::Svelte, emit),
+        Lang::Html => html::run(src, html::Dialect::Html, emit),
         Lang::Asm => asm::run(src, asm::Dialect::Gas, emit),
         Lang::AsmCpp => asm::run(src, asm::Dialect::GasCpp, emit),
         Lang::GoAsm => asm::run(src, asm::Dialect::Go, emit),

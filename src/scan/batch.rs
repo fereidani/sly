@@ -17,7 +17,7 @@
 use memchr::{memchr_iter, memmem};
 
 use crate::{
-    bytes::{is_blank, leading, trim_end, trim_start},
+    bytes::{is_blank, leading, trailing, trim_end, trim_start},
     cursor::Cursor,
     emit::{Emitter, Gap, Kind},
     scan::Anomaly,
@@ -240,12 +240,7 @@ fn prints_only(line: &[u8]) -> bool {
 fn colon_jumps(src: &[u8]) -> bool {
     memmem::find_iter(src, b"::").any(|i| {
         let before = trim_end(src.get(..i).unwrap_or_default(), is_blank);
-        let word = before.len()
-            - before
-                .iter()
-                .rev()
-                .take_while(|b| b.is_ascii_alphabetic())
-                .count();
+        let word = before.len() - trailing(before, |b| b.is_ascii_alphabetic());
         let name = before.get(word..).unwrap_or_default();
         name.eq_ignore_ascii_case(b"goto") || name.eq_ignore_ascii_case(b"call")
     })

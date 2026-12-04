@@ -3,7 +3,7 @@
 
 use crate::{
     bytes::{is_blank, trim_start},
-    cursor::{Cursor, closing_bracket},
+    cursor::{Cursor, closing_bracket, is_word_byte},
     scan::Anomaly,
 };
 
@@ -123,12 +123,6 @@ fn starts_operand(last: u8) -> bool {
     b"({[,;=~!|&?:+-*%<>^".contains(&last)
 }
 
-/// True if `last` ends a word, after which a literal opener may as well
-/// be an operator, depending on whether the word is a local variable.
-const fn ends_word(last: u8) -> bool {
-    last.is_ascii_alphanumeric() || last == b'_' || last >= 0x80
-}
-
 /// Skips `?` and, where it starts a character literal such as `?}` or
 /// `?\}`, the character. Only a punctuation character matters here.
 fn skip_char(cur: &mut Cursor<'_>, last: u8) -> Result<(), Anomaly> {
@@ -140,7 +134,7 @@ fn skip_char(cur: &mut Cursor<'_>, last: u8) -> Result<(), Anomaly> {
                 cur.skip_escaped();
             }
         }
-        Some(_) if ends_word(last) => return Err(Anomaly::AmbiguousLiteral),
+        Some(_) if is_word_byte(last) => return Err(Anomaly::AmbiguousLiteral),
         _ => cur.bump(1),
     }
     Ok(())
@@ -155,7 +149,7 @@ fn skip_percent(
 ) -> Result<bool, Anomaly> {
     let percent = Percent::read(cur.rest());
     let spaced = cur.prev().is_some_and(|b| b.is_ascii_whitespace());
-    if percent.is_some() && ends_word(last) && spaced {
+    if percent.is_some() && is_word_byte(last) && spaced {
         return Err(Anomaly::AmbiguousLiteral);
     }
     let Some(percent) = percent.filter(|_| starts_operand(last)) else {
@@ -236,7 +230,7 @@ fn heredoc_like(cur: &Cursor<'_>, last: u8) -> bool {
     };
     let spaced = cur.prev().is_some_and(|b| b.is_ascii_whitespace());
     (label.is_ascii_alphabetic() || b"_\"'`".contains(&label))
-        && (starts_operand(last) || (ends_word(last) && spaced))
+        && (starts_operand(last) || (is_word_byte(last) && spaced))
 }
 
 /// Deepest nesting of `#{...}` in literals inside one another.

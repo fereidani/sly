@@ -55,9 +55,7 @@ impl Ml<'_, '_, '_> {
         if foreign(src) {
             return Err(Anomaly::OtherLanguage);
         }
-        if self.cur.shebang(self.emit, Kind::Directive) {
-            self.wrote = self.emit.keeps(Kind::Directive);
-        }
+        self.cur.shebang(self.emit, Kind::Directive);
         self.indentation();
         Ok(())
     }
@@ -187,14 +185,9 @@ impl Ml<'_, '_, '_> {
             self.emit.literal(self.cur.since(start));
             self.emit.keep_break();
             self.code_end = usize::MAX;
-            self.fresh = false;
-            self.wrote = true;
             return;
         }
         self.comment(start, kind);
-        if kind == Kind::Doc && keep_docs {
-            self.after_doc = true;
-        }
     }
 }
 

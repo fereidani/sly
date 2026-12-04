@@ -2,7 +2,9 @@
 //! magic comment such as `# coding: x` or `# -*- coding: x -*-`, and
 //! failing that the looser search for `coding` in `set_file_encoding`.
 
-use crate::bytes::leading;
+use memchr::memmem;
+
+use crate::bytes::run_len;
 
 /// The encoding name the comment body `body` (the bytes after `#` up to
 /// and including the line break) declares, if any. The magic comment
@@ -19,29 +21,6 @@ pub fn name(body: &[u8]) -> Option<&[u8]> {
 /// Ruby's `ISSPACE`.
 const fn is_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r')
-}
-
-/// `magic_comment_marker`: the offset just after the first `-*-` in `s`.
-fn marker(s: &[u8]) -> Option<usize> {
-    let at = |i: usize| s.get(i).copied().unwrap_or(0);
-    let mut i = 2;
-    for _ in 0..s.len() {
-        if i >= s.len() {
-            return None;
-        }
-        match at(i) {
-            b'-' if at(i - 1) == b'*' && at(i - 2) == b'-' => {
-                return Some(i + 1);
-            }
-            b'-' => i += 2,
-            b'*' if i + 1 >= s.len() => return None,
-            b'*' if at(i + 1) != b'-' => i += 4,
-            b'*' if at(i - 1) != b'-' => i += 2,
-            b'*' => return Some(i + 2),
-            _ => i += 3,
-        }
-    }
-    None
 }
 
 /// The value of the last `coding` or `encoding` entry of a magic
@@ -67,11 +46,11 @@ pub fn magic_entries<'a>(
     if body.len() <= 7 {
         return false;
     }
-    let (s, indicator) = match marker(body) {
-        Some(beg) => {
-            let tail = body.get(beg..).unwrap_or_default();
+    let (s, indicator) = match memmem::find(body, b"-*-") {
+        Some(at) => {
+            let tail = body.get(at + 3..).unwrap_or_default();
             let inner =
-                marker(tail).and_then(|end| tail.get(..end.checked_sub(3)?));
+                memmem::find(tail, b"-*-").and_then(|end| tail.get(..end));
             let Some(inner) = inner else {
                 return false;
             };
@@ -107,10 +86,10 @@ struct Entry<'a> {
 fn entry(s: &[u8], i: usize, indicator: bool) -> Option<Entry<'_>> {
     let at = |i: usize| s.get(i).copied();
     let separates = |b: u8| b"'\":;".contains(&b) || is_space(b);
-    let beg = skip(s, i, |b| b != 0 && separates(b));
-    let end = skip(s, beg, |b| !separates(b));
+    let beg = i + run_len(s, i, separates);
+    let end = beg + run_len(s, beg, |b| !separates(b));
     let name = s.get(beg..end)?;
-    let i = skip(s, end, is_space);
+    let i = end + run_len(s, end, is_space);
     match at(i)? {
         b':' => {}
         _ => {
@@ -120,10 +99,10 @@ fn entry(s: &[u8], i: usize, indicator: bool) -> Option<Entry<'_>> {
             });
         }
     }
-    let i = skip(s, i + 1, is_space);
+    let i = i + 1 + run_len(s, i + 1, is_space);
     at(i)?;
     let (value, i) = value(s, i)?;
-    let i = skip(s, i, |b| is_space(b) || (indicator && b == b';'));
+    let i = i + run_len(s, i, |b| is_space(b) || (indicator && b == b';'));
     if !indicator && i < s.len() {
         return None;
     }
@@ -136,7 +115,7 @@ fn entry(s: &[u8], i: usize, indicator: bool) -> Option<Entry<'_>> {
 /// The value at `i`, quoted with `"` or bare, and the offset after it.
 fn value(s: &[u8], i: usize) -> Option<(&[u8], usize)> {
     if s.get(i) != Some(&b'"') {
-        let end = skip(s, i, |b| b != b'"' && b != b';' && !is_space(b));
+        let end = i + run_len(s, i, |b| b != b'"' && b != b';' && !is_space(b));
         return Some((s.get(i..end)?, end));
     }
     let mut j = i + 1;
@@ -164,11 +143,10 @@ fn file_encoding(body: &[u8]) -> Option<&[u8]> {
         body.get(i..i + 6)
             .is_some_and(|w| w.eq_ignore_ascii_case(b"coding"))
             && at(i + 6).is_some_and(|b| b == b':' || b == b'=' || is_space(b))
-            && i + 6 < body.len()
     })? + 6;
     let mut sep = at(i).is_some_and(|b| b == b':' || b == b'=');
     for _ in 0..2 {
-        i = skip(body, i + 1, is_space);
+        i += 1 + run_len(body, i + 1, is_space);
         at(i)?;
         if sep {
             break;
@@ -179,16 +157,10 @@ fn file_encoding(body: &[u8]) -> Option<&[u8]> {
         sep = true;
         i += 1;
     }
-    let end = skip(body, i, |b| {
+    let end = i + run_len(body, i, |b| {
         b == b'-' || b == b'_' || b.is_ascii_alphanumeric()
     });
     body.get(i..end)
-}
-
-/// The offset of the first byte at or after `i` in `s` that fails
-/// `keep`, or the end of `s`.
-fn skip(s: &[u8], i: usize, keep: impl Fn(u8) -> bool) -> usize {
-    s.get(i..).map_or(i, |t| i + leading(t, keep))
 }
 
 /// `parser_encode_length`: Emacs line-ending suffixes `-unix`, `-dos`

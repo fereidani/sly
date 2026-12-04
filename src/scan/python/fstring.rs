@@ -124,7 +124,7 @@ fn field(
         return Err(Anomaly::UnterminatedLiteral);
     };
     match b {
-        b'"' | b'\'' => return string(cur, false, false),
+        b'"' | b'\'' => return string(cur, b, false, false),
         b'#' => {
             cur.set(cur.line_end(true).max(cur.pos() + 1));
             return Ok(Step::Stay);
@@ -177,22 +177,21 @@ fn word(cur: &mut Cursor<'_>) -> Result<Step<Frame>, Anomaly> {
     let start = cur.pos();
     cur.eat_while(is_word_byte);
     let word = cur.since(start);
-    if !matches!(cur.peek(), Some(b'"' | b'\'')) {
+    let Some(quote @ (b'"' | b'\'')) = cur.peek() else {
         return Ok(Step::Stay);
-    }
+    };
     prefix(word, super::Dialect::Python)
-        .map_or(Ok(Step::Stay), |fmt| string(cur, fmt, is_raw(word)))
+        .map_or(Ok(Step::Stay), |fmt| string(cur, quote, fmt, is_raw(word)))
 }
 
-/// A string nested in a field; the cursor is on its opening quote.
+/// A string nested in a field; the cursor is on its opening `quote`.
 fn string(
     cur: &mut Cursor<'_>,
+    quote: u8,
     fmt: bool,
     raw: bool,
 ) -> Result<Step<Frame>, Anomaly> {
-    let Some((quote, triple)) = open_quote(cur) else {
-        return Err(Anomaly::UnterminatedLiteral);
-    };
+    let triple = open_quote(cur, quote);
     if fmt {
         Ok(Step::Push(Frame::Text { quote, triple, raw }))
     } else if skip_plain(cur, quote, triple, triple) {

@@ -14,7 +14,7 @@ use memchr::memmem;
 
 use self::arch::Family;
 use crate::{
-    bytes::{leading, trim_end},
+    bytes::{is_blank, leading, trim_end, trim_start},
     cursor::{ByteSet, Cursor, Run, byte_set, is_word_byte},
     emit::{Emitter, Gap, Kind},
     scan::{Anomaly, Lexer, Scan},
@@ -243,7 +243,7 @@ impl<'a> Asm<'a, '_, '_> {
         self.angle = 0;
         self.directive = false;
         let mut probe = self.cur;
-        probe.eat_while(|b| matches!(b, b' ' | b'\t'));
+        probe.eat_while(is_blank);
         match self.syntax.dialect {
             Dialect::Gas if probe.at(b"#") => {
                 self.cur = probe;
@@ -264,9 +264,7 @@ impl<'a> Asm<'a, '_, '_> {
     /// untouched, and the assembler reads it as a comment.
     fn preprocessor_line(&mut self, hash: Cursor<'a>) -> bool {
         let after = hash.rest().get(1..).unwrap_or_default();
-        let name = after
-            .get(leading(after, |b| matches!(b, b' ' | b'\t'))..)
-            .unwrap_or_default();
+        let name = trim_start(after, is_blank);
         let name = name.get(..leading(name, is_word_byte)).unwrap_or_default();
         if DIRECTIVES.contains(&name) {
             self.directive = true;
@@ -292,8 +290,8 @@ impl<'a> Asm<'a, '_, '_> {
         let start = self.cur.pos();
         self.cur.set(self.text_end());
         let text = self.cur.since(start);
-        let spliced = self.syntax.splices
-            && trim_end(text, |b| matches!(b, b' ' | b'\t')).ends_with(b"\\");
+        let spliced =
+            self.syntax.splices && trim_end(text, is_blank).ends_with(b"\\");
         let delimits = self.syntax.block
             && (memmem::find(text, b"/*").is_some()
                 || memmem::find(text, b"*/").is_some());
@@ -463,7 +461,7 @@ impl<'a> Asm<'a, '_, '_> {
             return Ok(false);
         }
         let after = rest.get(word.len()..).unwrap_or_default();
-        let blanks = leading(after, |b| matches!(b, b' ' | b'\t'));
+        let blanks = leading(after, is_blank);
         let Some(&delim) = after.get(blanks) else {
             return Ok(false);
         };
@@ -491,9 +489,7 @@ impl<'a> Asm<'a, '_, '_> {
 /// else is plain.
 fn hash_line_kind(line: &[u8]) -> Kind {
     let after = line.get(1..).unwrap_or_default();
-    let digits = after
-        .get(leading(after, |b| matches!(b, b' ' | b'\t'))..)
-        .unwrap_or_default();
+    let digits = trim_start(after, is_blank);
     let word = after
         .get(..leading(after, is_word_byte))
         .unwrap_or_default();
@@ -511,9 +507,7 @@ fn hash_line_kind(line: &[u8]) -> Kind {
 fn is_masm(src: &[u8]) -> bool {
     let (mut masm, mut nasm) = (false, false);
     for line in src.split(|&b| b == b'\n') {
-        let line = line
-            .get(leading(line, |b| matches!(b, b' ' | b'\t'))..)
-            .unwrap_or_default();
+        let line = trim_start(line, is_blank);
         if line.first() == Some(&b'%') {
             nasm = true;
         }

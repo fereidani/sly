@@ -98,7 +98,6 @@ impl Cli {
                 excludes: self.exclude,
                 hidden: self.hidden,
                 no_ignore: self.no_ignore,
-                skip: None,
             },
             output: self.output,
             format: self.format,
@@ -132,11 +131,9 @@ fn parse_mapping(text: &str) -> Result<(String, Lang), String> {
 
 fn parse_size(text: &str) -> Result<u64, String> {
     let text = text.trim();
-    let (digits, unit) =
-        match text.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
-            Some((i, _)) => text.split_at(i),
-            None => (text, ""),
-        };
+    let (digits, unit) = text
+        .find(|c: char| !c.is_ascii_digit())
+        .map_or((text, ""), |i| text.split_at(i));
     let shift = match unit.to_ascii_uppercase().as_str() {
         "" | "B" => 0,
         "K" | "KB" | "KIB" => 10,

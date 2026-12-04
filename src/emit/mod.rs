@@ -154,20 +154,16 @@ enum Class {
 
 /// Writes one file's compressed form into a caller-owned buffer.
 #[derive(Debug)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct Emitter<'o> {
     out: &'o mut Vec<u8>,
     style: Style,
     waiting: Waiting,
     line_start: bool,
     after_splice: bool,
-    wrote: bool,
     /// The output ends with document text, such as PHP inline HTML, whose
     /// trailing bytes are part of the program's behavior.
     exact_tail: bool,
-    indent: u16,
-    /// Exact indentation for the next line, for layouts where columns
-    /// matter; replaces `indent` when not empty.
+    /// Indentation for the next line.
     indent_text: Vec<u8>,
     /// Exact whitespace for a pending space, for the same layouts.
     space_text: Vec<u8>,
@@ -189,9 +185,7 @@ impl<'o> Emitter<'o> {
             waiting: Waiting::default(),
             line_start: true,
             after_splice: false,
-            wrote: false,
             exact_tail: false,
-            indent: 0,
             indent_text: Vec::new(),
             space_text: Vec::new(),
             line: 1,
@@ -260,8 +254,9 @@ impl<'o> Emitter<'o> {
     }
 
     /// Indentation depth for the next line, one space per level.
-    pub const fn indent(&mut self, depth: u16) {
-        self.indent = depth;
+    pub fn indent(&mut self, depth: u16) {
+        self.indent_text.clear();
+        self.indent_text.resize(usize::from(depth), b' ');
     }
 
     /// Indentation for the next line, written byte for byte.
@@ -288,9 +283,8 @@ impl<'o> Emitter<'o> {
         debug_assert!(!text.contains(&b'\n'), "code must not span lines");
         self.flush(text, false);
         self.out.extend_from_slice(text);
-        self.set_last(text);
+        self.set_last(last);
         self.last_class = self.classify(last);
-        self.exact_tail = false;
         if self.style.lexis.join != Join::Never || self.brackets.loose() {
             self.brackets.track(text);
         }
@@ -341,14 +335,13 @@ impl<'o> Emitter<'o> {
         self.flush(text, false);
         self.out.extend_from_slice(text);
         self.line = self.line.saturating_add(self.count_lines(text));
-        self.set_last(text);
+        self.set_last(last);
         self.last_class = if matches!(last, b'{' | b'(' | b'[') {
             Class::Delim
         } else {
             Class::Word
         };
         self.line_start = last == b'\n';
-        self.exact_tail = false;
     }
 
     /// Text that is the program's output rather than code, such as PHP
@@ -462,7 +455,7 @@ impl<'o> Emitter<'o> {
     /// Ends the file with one line break, unless it ends with document
     /// text that must stay byte for byte.
     pub fn finish(&mut self) {
-        if self.wrote && !self.line_start && !self.exact_tail {
+        if !self.line_start && !self.exact_tail {
             self.out.push(b'\n');
             self.line_start = true;
         }
@@ -497,17 +490,16 @@ impl<'o> Emitter<'o> {
         self.last_class = self.classify(last);
     }
 
-    /// Records the end of `text`, just written.
-    fn set_last(&mut self, text: &[u8]) {
-        if let Some(&last) = text.last() {
-            self.last = last;
-            let n = self.out.len();
-            self.before_last = n
-                .checked_sub(2)
-                .and_then(|i| self.out.get(i))
-                .copied()
-                .unwrap_or(b'\n');
-        }
+    /// Records `last`, the final byte just written.
+    fn set_last(&mut self, last: u8) {
+        self.last = last;
+        self.before_last = self
+            .out
+            .len()
+            .checked_sub(2)
+            .and_then(|i| self.out.get(i))
+            .copied()
+            .unwrap_or(b'\n');
     }
 
     /// True if a pending line break before `next` may become a space.
@@ -589,9 +581,6 @@ impl<'o> Emitter<'o> {
                 if pending == Pending::Space {
                     self.out.push(b' ');
                 }
-            } else if self.indent_text.is_empty() {
-                let width = self.out.len() + usize::from(self.indent);
-                self.out.resize(width, b' ');
             } else {
                 self.out.extend_from_slice(&self.indent_text);
             }
@@ -614,10 +603,8 @@ impl<'o> Emitter<'o> {
         if eaten != Eaten::None {
             self.refill(eaten, mark, next);
         }
-        self.indent = 0;
         self.indent_text.clear();
         self.space_text.clear();
-        self.wrote = true;
         self.exact_tail = false;
     }
 

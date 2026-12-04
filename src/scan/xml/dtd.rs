@@ -14,7 +14,10 @@ use super::{
     entity::Entities,
     lex::{is_space, name_len, quoted_len},
 };
-use crate::{bytes::leading, scan::Anomaly};
+use crate::{
+    bytes::{leading, trim_start},
+    scan::Anomaly,
+};
 
 /// What the internal subset declares that the document relies on.
 #[derive(Debug, Default)]
@@ -43,7 +46,7 @@ impl<'a> Scanner<'a, '_, '_> {
         }
         self.name()?;
         let rest = self.cur.rest();
-        let rest = rest.get(leading(rest, is_space)..).unwrap_or_default();
+        let rest = trim_start(rest, is_space);
         let public = rest.starts_with(b"PUBLIC");
         let external = public || rest.starts_with(b"SYSTEM");
         let spaced = self.gap(external);

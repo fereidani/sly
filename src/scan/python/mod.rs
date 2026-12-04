@@ -8,7 +8,7 @@
 mod fstring;
 
 use crate::{
-    bytes::{is_blank, leading},
+    bytes::{has_lone_cr, is_blank, leading},
     cursor::{ByteSet, Cursor, Run, byte_set, is_word_byte, is_word_start},
     emit::{Emitter, Gap, Kind},
     lang::Lang,
@@ -55,9 +55,7 @@ pub fn run(
         Dialect::Python => coding::declaring_comment(Lang::Python, src),
         Dialect::GdScript => {
             // Godot ends a comment only at a line feed.
-            if memchr::memchr_iter(b'\r', src)
-                .any(|i| src.get(i + 1) != Some(&b'\n'))
-            {
+            if has_lone_cr(src) {
                 return Err(Anomaly::AmbiguousComment);
             }
             None
@@ -156,7 +154,7 @@ impl<'a, 'o> Scan<'a, 'o> for Python<'a, '_, 'o> {
             }
             b'#' => self.comment()?,
             b'\\' => self.backslash(),
-            b'"' | b'\'' => self.string(self.cur.pos(), false)?,
+            b'"' | b'\'' => self.string(self.cur.pos(), b, false)?,
             b'(' | b'[' | b'{' | b')' | b']' | b'}' => {
                 self.brackets = if matches!(b, b'(' | b'[' | b'{') {
                     self.brackets.saturating_add(1)
@@ -325,10 +323,10 @@ impl Python<'_, '_, '_> {
         let start = self.cur.pos();
         self.cur.eat_while(is_word_byte);
         let word = self.cur.since(start);
-        if matches!(self.cur.peek(), Some(b'"' | b'\''))
+        if let Some(quote @ (b'"' | b'\'')) = self.cur.peek()
             && let Some(fmt) = prefix(word, self.dialect)
         {
-            return self.string(start, fmt);
+            return self.string(start, quote, fmt);
         }
         if self.dialect == Dialect::GdScript
             && self.brackets > 0
@@ -350,13 +348,16 @@ impl Python<'_, '_, '_> {
     }
 
     /// A string whose prefix starts at `start`; the cursor is on the
-    /// opening quote.
-    fn string(&mut self, start: usize, fmt: bool) -> Result<(), Anomaly> {
+    /// opening `quote`.
+    fn string(
+        &mut self,
+        start: usize,
+        quote: u8,
+        fmt: bool,
+    ) -> Result<(), Anomaly> {
         self.run.flush_until(&self.cur, start, self.emit);
         let raw = is_raw(self.cur.since(start));
-        let Some((quote, triple)) = open_quote(&mut self.cur) else {
-            return Ok(());
-        };
+        let triple = open_quote(&mut self.cur, quote);
         let spans = triple || self.dialect == Dialect::GdScript;
         if fmt {
             fstring::skip(&mut self.cur, quote, triple, raw)?;
@@ -385,18 +386,16 @@ impl Python<'_, '_, '_> {
             probe.eat_while(|b| matches!(b, b' ' | b'\t' | 0x0C));
             let start = probe.pos();
             probe.eat_while(is_word_byte);
-            if !matches!(probe.peek(), Some(b'"' | b'\'')) {
+            let Some(quote @ (b'"' | b'\'')) = probe.peek() else {
                 probe.set(start);
                 break;
-            }
+            };
             if prefix(probe.since(start), self.dialect) != Some(false)
                 && probe.pos() != start
             {
                 return false;
             }
-            let Some((quote, triple)) = open_quote(&mut probe) else {
-                return false;
-            };
+            let triple = open_quote(&mut probe, quote);
             let spans = triple || self.dialect == Dialect::GdScript;
             if !skip_plain(&mut probe, quote, triple, spans) {
                 return false;
@@ -483,13 +482,12 @@ fn indent_columns(cur: &mut Cursor<'_>) -> (u32, u32) {
     (col, alt)
 }
 
-/// Consumes the opening quote or triple quote at the cursor and returns
-/// the quote byte and whether it is tripled.
-fn open_quote(cur: &mut Cursor<'_>) -> Option<(u8, bool)> {
-    let quote = cur.peek()?;
+/// Consumes the opening `quote`, or three of them, at the cursor and
+/// returns whether it is tripled.
+fn open_quote(cur: &mut Cursor<'_>, quote: u8) -> bool {
     let triple = cur.at(&[quote; 3]);
     cur.bump(if triple { 3 } else { 1 });
-    Some((quote, triple))
+    triple
 }
 
 /// True if a string prefix makes a raw string.

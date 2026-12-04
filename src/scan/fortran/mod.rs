@@ -12,7 +12,7 @@ mod line;
 
 use memchr::{memchr_iter, memmem};
 
-use crate::{emit::Emitter, scan::Anomaly};
+use crate::{bytes::has_lone_cr, emit::Emitter, scan::Anomaly};
 
 /// A source form, and whether the C preprocessor runs first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +57,7 @@ pub fn run(
 ) -> Result<(), Anomaly> {
     // Compilers disagree on a CR that no LF follows: gfortran drops it,
     // others end the line there.
-    if memchr_iter(b'\r', src).any(|i| src.get(i + 1) != Some(&b'\n')) {
+    if has_lone_cr(src) {
         return Err(Anomaly::AmbiguousLiteral);
     }
     // Intel directives that switch the source form or the line length

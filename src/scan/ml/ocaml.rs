@@ -8,7 +8,7 @@
 
 use memchr::{memchr, memmem};
 
-use super::{Ml, comment_kind, ident_len, is_ident_byte, is_ident_start};
+use super::{Ml, Out, comment_kind, ident_len, is_ident_byte, is_ident_start};
 use crate::{
     bytes::{is_blank, leading, run_len},
     cursor::Cursor,
@@ -36,7 +36,7 @@ impl Ml<'_, '_, '_> {
         if probe.at(b"\n!#\n") {
             self.cur.set(second + 3);
             self.emit.literal(self.cur.since(start));
-            self.wrote = true;
+            self.out = Out::Inline;
         } else {
             self.cur.set(first);
             self.emit.comment(
@@ -44,9 +44,10 @@ impl Ml<'_, '_, '_> {
                 Kind::Directive,
                 Gap::Space,
             );
-            self.wrote = self.emit.keeps(Kind::Directive);
+            if self.emit.keeps(Kind::Directive) {
+                self.out = Out::Inline;
+            }
         }
-        self.fresh = !self.wrote;
         Ok(())
     }
 

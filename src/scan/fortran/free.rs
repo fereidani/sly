@@ -7,7 +7,7 @@
 use super::line::{Line, Statement, comment_kind, hides_syntax, hollerith};
 use crate::{
     bytes::{is_blank, leading, trim_end, trim_start},
-    cursor::BOM,
+    cursor::{BOM, is_ident_byte},
     emit::{Emitter, Gap},
     scan::Anomaly,
 };
@@ -146,9 +146,9 @@ impl Free<'_, '_, '_> {
                 self.statement(i + 1, cur.end);
                 Ok(i + 1)
             }
-            _ if is_name_byte(b) => self.word(i, cur.start, cur.end),
+            _ if is_ident_byte(b) => self.word(i, cur.start, cur.end),
             _ => {
-                let n = leading(rest, |b| !special(b) && !is_name_byte(b));
+                let n = leading(rest, |b| !special(b) && !is_ident_byte(b));
                 self.emit.code(rest.get(..n.max(1)).unwrap_or_default());
                 Ok(i + n.max(1))
             }
@@ -167,7 +167,7 @@ impl Free<'_, '_, '_> {
         let prev = (i > start).then(|| src.get(i - 1).copied()).flatten();
         let before = (i > start + 1).then(|| src.get(i - 2).copied()).flatten();
         let text = src.get(..end).unwrap_or_default();
-        let n = leading(text.get(i..).unwrap_or_default(), is_name_byte);
+        let n = leading(text.get(i..).unwrap_or_default(), is_ident_byte);
         for at in i..i + n {
             let digit = src.get(at).is_some_and(u8::is_ascii_digit);
             let first = if at == i {
@@ -211,11 +211,6 @@ impl Free<'_, '_, '_> {
             self.emit.newline();
         }
     }
-}
-
-/// True for bytes that a name or number may hold.
-const fn is_name_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$') || b >= 0x80
 }
 
 /// True for bytes that end a run of operators.

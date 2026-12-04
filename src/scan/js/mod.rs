@@ -46,22 +46,18 @@ impl Dialect {
 /// The kind of the previous significant token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Prev {
-    /// Start of input.
-    Start,
     /// An identifier, literal, or closing bracket of an expression.
     Operand,
     /// An operator or opening bracket.
     Operator,
     /// `=>`.
     Arrow,
-    /// `;`.
+    /// `;`, the start of input, or the `)` or `}` that closes the head
+    /// of `if`, `while`, `for` or `with` or a block: a statement may
+    /// start.
     Semi,
     /// `.` or `?.`; a keyword after it is a property name.
     Dot,
-    /// `)` ending the head of `if`, `while`, `for` or `with`.
-    CloseControl,
-    /// `}` ending a block.
-    CloseBlock,
     /// A keyword followed by an expression, such as `typeof`.
     KwExpr,
     /// `return` or `yield`, after which a line break ends the statement.
@@ -105,12 +101,9 @@ impl Prev {
     const fn block_next(self) -> bool {
         matches!(
             self,
-            Self::Start
-                | Self::Operand
+            Self::Operand
                 | Self::Arrow
                 | Self::Semi
-                | Self::CloseControl
-                | Self::CloseBlock
                 | Self::KwBlock
                 | Self::Colon
                 | Self::TypeClose
@@ -180,7 +173,7 @@ pub fn run(
         emit,
         run: Run::default(),
         dialect,
-        prev: Prev::Start,
+        prev: Prev::Semi,
         stack: Stack::new(Frame::Bracket),
         levels: [Level::default(); MAX_DEPTH + 1],
         fresh: true,
@@ -492,14 +485,14 @@ impl Js<'_, '_, '_> {
     fn close(&mut self, b: u8) -> Result<(), Anomaly> {
         let frame = self.stack.top().ok_or(Anomaly::Unbalanced)?;
         self.prev = match (b, frame) {
-            (b')', Frame::Paren { control: true }) => Prev::CloseControl,
+            (b')', Frame::Paren { control: true })
+            | (b'}', Frame::Brace(Brace::Block)) => Prev::Semi,
             (b')', Frame::Paren { control: false })
             | (b']', Frame::Bracket)
             | (
                 b'}',
                 Frame::Brace(Brace::Object | Brace::Function | Brace::Jsx),
             ) => Prev::Operand,
-            (b'}', Frame::Brace(Brace::Block)) => Prev::CloseBlock,
             (b'}', Frame::Brace(Brace::Subst)) => {
                 self.flush();
                 self.stack.pop();

@@ -931,11 +931,6 @@ impl Lang {
     pub fn from_file_name(name: &str) -> Option<Self> {
         lookup(FILE_NAMES, name).or_else(|| dockerfile_variant(name))
     }
-
-    /// Default extensions, in table order.
-    pub fn extensions() -> impl Iterator<Item = (&'static str, Self)> {
-        EXTENSIONS.iter().copied()
-    }
 }
 
 impl fmt::Display for Lang {

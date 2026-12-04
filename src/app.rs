@@ -3,7 +3,7 @@
 
 use std::{
     borrow::Cow,
-    fs::{self, File},
+    fs::File,
     io::{self, BufWriter, Read, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
@@ -95,15 +95,12 @@ pub fn run(config: &Config) -> Result<Summary> {
     let mut summary = Summary::default();
     // The inputs are known before the output is truncated, so that an
     // existing output file is never read as an input.
-    let selection = Selection {
-        skip: config
-            .output
-            .as_deref()
-            .and_then(|p| fs::canonicalize(p).ok()),
-        ..config.selection.clone()
-    };
     let mut entries = Vec::new();
-    selection.collect(&mut entries, &mut summary.warnings)?;
+    config.selection.collect(
+        config.output.as_deref(),
+        &mut entries,
+        &mut summary.warnings,
+    )?;
     if entries.is_empty() {
         bail!("no matching files");
     }
@@ -132,7 +129,7 @@ enum Report {
     Written {
         bytes_in: u64,
         bytes_out: u64,
-        verbatim: Option<(Anomaly, u32)>,
+        outcome: Outcome,
         lossy: bool,
     },
     Binary,
@@ -155,13 +152,13 @@ impl Summary {
             Report::Written {
                 bytes_in,
                 bytes_out,
-                verbatim,
+                outcome,
                 lossy,
             } => {
                 if lossy {
                     self.lossy.push(entry.display.clone());
                 }
-                if let Some((anomaly, line)) = verbatim {
+                if let Outcome::Verbatim { anomaly, line } = outcome {
                     self.verbatim.push((entry.display.clone(), anomaly, line));
                 }
                 // `Lang::ALL` lists the languages in declaration order.
@@ -197,7 +194,11 @@ impl<'c> Worker<'c> {
 
     /// Reads and compresses `entry`, appending its framed form to
     /// `framed` unless it is skipped.
-    fn process(&mut self, entry: &Entry, framed: &mut Vec<u8>) -> Report {
+    fn compress_entry(
+        &mut self,
+        entry: &Entry,
+        framed: &mut Vec<u8>,
+    ) -> Report {
         let config = self.config;
         if let Err(report) = read(entry, config.max_size, &mut self.raw) {
             return report;
@@ -221,17 +222,13 @@ impl<'c> Worker<'c> {
         self.body.clear();
         let outcome =
             compress(entry.lang, &text, &config.options, &mut self.body);
-        let verbatim = match outcome {
-            Outcome::Verbatim { anomaly, line } => Some((anomaly, line)),
-            Outcome::Compressed => None,
-        };
         config
             .format
             .wrap(&entry.display, entry.lang, &self.body, framed);
         Report::Written {
             bytes_in: raw.len() as u64,
             bytes_out: self.body.len() as u64,
-            verbatim,
+            outcome,
             lossy,
         }
     }
@@ -357,7 +354,7 @@ impl<'r> Schedule<'r> {
                 return;
             };
             for entry in self.entries_of(batch.index) {
-                let report = worker.process(entry, &mut batch.framed);
+                let report = worker.compress_entry(entry, &mut batch.framed);
                 batch.reports.push(report);
             }
             if done.send(batch).is_err() {

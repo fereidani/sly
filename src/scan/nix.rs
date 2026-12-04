@@ -8,7 +8,7 @@
 use memchr::{memchr2, memchr3};
 
 use crate::{
-    bytes::{leading, run_len},
+    bytes::{is_blank, leading, run_len},
     cursor::{ByteSet, Cursor, Run, byte_set},
     emit::{Emitter, Gap, Kind},
     scan::{Anomaly, Lexer, Scan},
@@ -84,7 +84,7 @@ impl<'a, 'o> Scan<'a, 'o> for Nix<'a, '_, 'o> {
         match (b, next) {
             (b' ' | b'\t', _) => {
                 self.flush();
-                self.cur.eat_while(|b| matches!(b, b' ' | b'\t'));
+                self.cur.eat_while(is_blank);
                 self.emit.space();
             }
             (b'\n' | b'\r', _) => self.run.line_break(&mut self.cur, self.emit),

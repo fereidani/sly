@@ -50,7 +50,6 @@ impl Entry {
 
 /// Rules for choosing inputs.
 #[derive(Clone, Debug, Default)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct Selection {
     /// Files and directories to read; `-` is standard input.
     pub paths: Vec<PathBuf>,
@@ -67,14 +66,13 @@ pub struct Selection {
     pub hidden: bool,
     /// Ignore `.gitignore`, `.ignore` and git exclude files.
     pub no_ignore: bool,
-    /// Canonical path of the output file, which is never read back.
-    pub skip: Option<PathBuf>,
 }
 
 impl Selection {
     /// Appends the selected inputs to `entries`, sorted by display path
-    /// and without duplicates. Problems with single directory entries go
-    /// to `warnings`.
+    /// and without duplicates, leaving out the file at `output`, which is
+    /// never read back. Problems with single directory entries go to
+    /// `warnings`.
     ///
     /// # Errors
     ///
@@ -83,10 +81,12 @@ impl Selection {
     /// no known language, or if an exclude glob is invalid.
     pub fn collect(
         &self,
+        output: Option<&Path>,
         entries: &mut Vec<Entry>,
         warnings: &mut Vec<String>,
     ) -> Result<()> {
-        let output = self.output();
+        let output = output.and_then(output_file);
+        let output = output.as_ref().map(|(id, path)| (*id, path.as_path()));
         for path in &self.paths {
             if path.as_os_str() == "-" {
                 let lang =
@@ -128,13 +128,6 @@ impl Selection {
         }
         drop_aliases(entries, &mut ids, gone);
         Ok(())
-    }
-
-    /// Identity and canonical path of the output file, if it exists.
-    fn output(&self) -> Option<(FileId, &Path)> {
-        let skip = self.skip.as_deref()?;
-        let meta = fs::metadata(skip).ok()?;
-        Some((file_id(&meta), skip))
     }
 
     fn walk(
@@ -212,6 +205,13 @@ impl Selection {
 
 /// True if `path`, a file with identity `id`, is the output file `out`
 /// under any name, such as a symbolic or hard link to it.
+/// Identity and canonical path of the output file at `path`, if it exists.
+fn output_file(path: &Path) -> Option<(FileId, PathBuf)> {
+    let canonical = fs::canonicalize(path).ok()?;
+    let meta = fs::metadata(&canonical).ok()?;
+    Some((file_id(&meta), canonical))
+}
+
 fn is_output(path: &Path, id: FileId, out: (FileId, &Path)) -> bool {
     let (out_id, canonical) = out;
     id == out_id
@@ -306,7 +306,7 @@ fn mark_output(
 fn drop_aliases(
     entries: &mut Vec<Entry>,
     ids: &mut [(FileId, usize)],
-    mut alias: Vec<bool>,
+    mut gone: Vec<bool>,
 ) {
     ids.sort_unstable();
     let mut keys: Vec<(PathBuf, usize)> = Vec::new();
@@ -324,13 +324,13 @@ fn drop_aliases(
         for pair in keys.windows(2) {
             if let [(a, _), (b, later)] = pair
                 && a == b
-                && let Some(slot) = alias.get_mut(*later)
+                && let Some(slot) = gone.get_mut(*later)
             {
                 *slot = true;
             }
         }
     }
-    let mut flags = alias.into_iter();
+    let mut flags = gone.into_iter();
     entries.retain(|_| !flags.next().unwrap_or(false));
 }
 
@@ -360,7 +360,7 @@ fn file_id(meta: &fs::Metadata) -> FileId {
 /// The path as shown in the output: lossy UTF-8, `/` separators, no
 /// leading `./`.
 #[must_use]
-pub fn display(path: &Path) -> String {
+fn display(path: &Path) -> String {
     let text = path.to_string_lossy();
     let mut text = if cfg!(windows) {
         text.replace('\\', "/")

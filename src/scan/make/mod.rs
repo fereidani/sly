@@ -12,7 +12,7 @@ use self::line::{
     Comment, Logical, assignment, comment, define_step, opens_define,
 };
 use crate::{
-    bytes::{is_blank, leading, trim_end},
+    bytes::{is_blank, leading, trim_end, trim_start},
     cursor::BOM,
     emit::{Emitter, Gap, Kind},
     scan::Anomaly,
@@ -203,7 +203,7 @@ impl<'a> Make<'a, '_, '_> {
                 return;
             };
             let part = if squeeze && !std::mem::take(&mut first) {
-                part.get(leading(part, is_blank)..).unwrap_or_default()
+                trim_start(part, is_blank)
             } else {
                 first = false;
                 part

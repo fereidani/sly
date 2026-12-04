@@ -124,8 +124,7 @@ impl<'a> Cursor<'a> {
 
     /// Advances over bytes matching `keep` and returns how many it skipped.
     pub fn eat_while(&mut self, keep: impl Fn(u8) -> bool) -> usize {
-        let rest = self.rest();
-        let n = rest.iter().position(|&b| !keep(b)).unwrap_or(rest.len());
+        let n = leading(self.rest(), keep);
         self.bump(n);
         n
     }
@@ -303,9 +302,6 @@ impl<'a> Cursor<'a> {
         }
         false
     }
-}
-
-impl Cursor<'_> {
     /// Skips a literal whose opening delimiter `open` is consumed, as in
     /// Ruby `%q{...}`, Perl `q(...)` or Elixir `~r/.../`. Brackets nest;
     /// any other delimiter closes at its next unescaped occurrence.

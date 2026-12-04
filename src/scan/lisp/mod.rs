@@ -8,9 +8,10 @@
 
 mod token;
 
-use memchr::{memchr_iter, memmem};
+use memchr::memmem;
 
 use crate::{
+    bytes::has_lone_cr,
     cursor::{ByteSet, Cursor, byte_set},
     emit::{Emitter, Gap, Kind},
     scan::Anomaly,
@@ -171,7 +172,7 @@ pub fn run(
 ) -> Result<(), Anomaly> {
     // A lone CR ends a line comment in Racket and Clojure but not in
     // Common Lisp or Emacs Lisp, so no reading of it can be trusted.
-    if memchr_iter(b'\r', src).any(|i| src.get(i + 1) != Some(&b'\n')) {
+    if has_lone_cr(src) {
         return Err(Anomaly::AmbiguousComment);
     }
     let mut lisp = Lisp {

@@ -4,7 +4,7 @@ use super::{
     BASE, Block, Escape, Form, Interp, Layout, Line, Nesting, Str, Table,
 };
 use crate::{
-    bytes::{leading, strip_word},
+    bytes::{has_lone_cr, leading, strip_word},
     cursor::{BOM, Cursor, is_word_byte, is_word_start},
     emit::{Gap, Kind},
     scan::{Anomaly, is_doc_comment},
@@ -825,7 +825,7 @@ pub const ODIN: Table = Table {
 /// Odin reads a carriage return without a line feed as a space, where the
 /// table scanner would end a line and so a statement.
 fn lone_cr(src: &[u8]) -> Result<(), Anomaly> {
-    if memchr::memchr_iter(b'\r', src).any(|i| src.get(i + 1) != Some(&b'\n')) {
+    if has_lone_cr(src) {
         return Err(Anomaly::AmbiguousComment);
     }
     Ok(())

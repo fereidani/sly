@@ -174,9 +174,12 @@ impl Conditional {
         }
     }
 
-    /// Records the nesting at the end of a branch.
-    fn end_branch(&mut self, now: Brackets) {
-        self.ended = Some(self.ended.map_or(now, |e| e.merge(now)));
+    /// Records `now`, the nesting at the end of a branch, and returns the
+    /// nesting after the branches seen so far, merged.
+    fn end_branch(&mut self, now: Brackets) -> Brackets {
+        let ended = self.ended.map_or(now, |e| e.merge(now));
+        self.ended = Some(ended);
+        ended
     }
 }
 
@@ -218,9 +221,8 @@ impl Conditionals {
             }
             return;
         };
-        top.end_branch(*now);
+        let ended = top.end_branch(*now);
         if branch == Branch::Endif {
-            let ended = top.ended.unwrap_or(top.start);
             *now = if top.has_else {
                 ended
             } else {

@@ -411,11 +411,6 @@ fn marker_at(text: &[u8], escape: u8) -> Option<usize> {
     (last == escape && head.last() != Some(&escape)).then_some(head.len())
 }
 
-/// True for the bytes `\s` matches in Go's regular expressions.
-const fn is_re_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | 0x0C | b'\r')
-}
-
 /// The parser directive a comment line sets, with its value. A known
 /// name whose value is only blanks is refused, since the parser reads it
 /// as a blank value.
@@ -432,7 +427,8 @@ fn directive(text: &[u8]) -> Result<Option<(Directive, &[u8])>, Anomaly> {
         })
         .count();
     let (name, after) = rest.split_at_checked(name_len).unwrap_or_default();
-    let Some(value) = trim_start(after, is_re_space).strip_prefix(b"=") else {
+    // The parser trims the blanks of Go's `\s`, which are ASCII whitespace.
+    let Some(value) = after.trim_ascii_start().strip_prefix(b"=") else {
         return Ok(None);
     };
     let which = if name.eq_ignore_ascii_case(b"syntax") {
@@ -447,7 +443,7 @@ fn directive(text: &[u8]) -> Result<Option<(Directive, &[u8])>, Anomaly> {
     if value.is_empty() {
         return Ok(None);
     }
-    match trim_end(trim_start(value, is_re_space), is_re_space) {
+    match value.trim_ascii() {
         [] => Err(Anomaly::AmbiguousComment),
         value => Ok(Some((which, value))),
     }

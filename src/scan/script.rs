@@ -44,8 +44,7 @@ const NULLARY_BUILTINS: [&[u8]; 10] = [
 /// bounds the cost of a lookup.
 const MAX_NAMES: usize = 1024;
 
-/// A sorted set of names declared in the file, such as Perl constants or
-/// Ruby local variables.
+/// A sorted set of names declared in the file.
 #[derive(Debug, Default)]
 struct Names<'a> {
     sorted: Vec<&'a [u8]>,
@@ -138,7 +137,7 @@ pub fn run(
         declared: Decl::None,
         subscripts: 0,
         braces: 0,
-        operands: Names::default(),
+        constants: Names::default(),
         constant_hash: None,
         params: Params::default(),
         scopes: locals::Scopes::default(),
@@ -168,8 +167,8 @@ struct Script<'a, 'e, 'o> {
     /// One bit per open Perl brace, set for a subscript such as `$h{k}`.
     subscripts: u64,
     braces: u32,
-    /// Perl constants and Ruby local variables: a `/` after one divides.
-    operands: Names<'a>,
+    /// Perl constants, after which a `/` divides.
+    constants: Names<'a>,
     /// Brace depth inside `use constant {...}`, whose keys are names.
     constant_hash: Option<u32>,
     params: Params,
@@ -691,7 +690,7 @@ impl<'a> Script<'a, '_, '_> {
         let operand = if perl {
             !sigil
                 && (NULLARY_BUILTINS.contains(&word)
-                    || self.operands.contains(word))
+                    || self.constants.contains(word))
         } else {
             local && self.scopes.contains(word)
         };
@@ -731,7 +730,7 @@ impl<'a> Script<'a, '_, '_> {
         let next = self.cur.rest().trim_ascii_start();
         if self.constant_hash == Some(self.braces) {
             if next.starts_with(b"=>") {
-                self.operands.insert(word);
+                self.constants.insert(word);
             }
             return;
         }
@@ -746,7 +745,7 @@ impl<'a> Script<'a, '_, '_> {
         if next.first().is_some_and(|&b| is_word_start(b))
             && let Some(name) = next.get(..len)
         {
-            self.operands.insert(name);
+            self.constants.insert(name);
         }
     }
 
@@ -810,10 +809,8 @@ impl<'a> Script<'a, '_, '_> {
         let hash_key = open == b'=' && rest.get(gap + 1) == Some(&b'>');
         if hash_key
             || is_word_byte(open)
-            || open.is_ascii_whitespace()
             || b")]}>".contains(&open)
-            || (gap > 0 && (open == b',' || open == b';'))
-            || (gap > 0 && open == b'#')
+            || (gap > 0 && b",;#".contains(&open))
         {
             return Ok(false);
         }
