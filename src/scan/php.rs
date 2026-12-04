@@ -12,7 +12,7 @@ use crate::{
     },
     emit::{Emitter, Gap, Kind},
     lang::Lang,
-    scan::{Anomaly, html::Markup},
+    scan::{Anomaly, Scan, html::Markup},
 };
 
 /// Deepest nesting of strings inside `{$...}` interpolation.
@@ -56,24 +56,55 @@ struct Php<'a, 'e, 'o> {
     in_use: bool,
 }
 
-impl Php<'_, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        for _ in 0..=self.cur.src_len() {
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return Ok(());
-            };
-            let before = self.cur.pos();
-            if self.code {
-                self.step(b)?;
-            } else {
-                self.html()?;
-            }
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
-        }
-        Err(Anomaly::Stalled)
+impl<'a, 'o> Scan<'a, 'o> for Php<'a, '_, 'o> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
     }
 
+    fn step(&mut self, b: u8) -> Result<(), Anomaly> {
+        if !self.code {
+            return self.html();
+        }
+        let next = self.cur.peek_at(1);
+        match b {
+            b' ' | b'\t' => {
+                self.flush();
+                self.cur.eat_while(is_blank);
+                self.emit.space();
+            }
+            b'\n' | b'\r' => self.run.line_break(&mut self.cur, self.emit),
+            b'?' if next == Some(b'>') => self.close_tag(),
+            b'#' if next != Some(b'[') => self.line_comment(),
+            b'/' if next == Some(b'/') => self.line_comment(),
+            b'/' if next == Some(b'*') => self.block_comment()?,
+            b'\'' => self.quoted()?,
+            b'"' | b'`' => self.interpolated()?,
+            b'<' if self.cur.at(b"<<<") && self.heredoc()? => {}
+            b';' if self.halt => {
+                self.run.eat(&mut self.cur, 1);
+                self.data();
+            }
+            b'_' => self.word(),
+            _ => {
+                let start = self.cur.pos();
+                self.run.eat(&mut self.cur, 1);
+                self.cur.eat_while(|b| !SPECIAL.contains(b));
+                if self.doc_open.is_some()
+                    && takes_doc(
+                        self.cur.since(start),
+                        self.cur.peek(),
+                        &mut self.in_use,
+                    )
+                {
+                    self.doc_open = None;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Php<'_, '_, '_> {
     /// Inline HTML up to the next open tag.
     fn html(&mut self) -> Result<(), Anomaly> {
         let start = self.cur.pos();
@@ -124,49 +155,10 @@ impl Php<'_, '_, '_> {
         Ok(())
     }
 
-    fn step(&mut self, b: u8) -> Result<(), Anomaly> {
-        let next = self.cur.peek_at(1);
-        match b {
-            b' ' | b'\t' => {
-                self.run.flush(&self.cur, self.emit);
-                self.cur.eat_while(is_blank);
-                self.emit.space();
-            }
-            b'\n' | b'\r' => self.run.line_break(&mut self.cur, self.emit),
-            b'?' if next == Some(b'>') => self.close_tag(),
-            b'#' if next != Some(b'[') => self.line_comment(),
-            b'/' if next == Some(b'/') => self.line_comment(),
-            b'/' if next == Some(b'*') => self.block_comment()?,
-            b'\'' => self.quoted()?,
-            b'"' | b'`' => self.interpolated()?,
-            b'<' if self.cur.at(b"<<<") && self.heredoc()? => {}
-            b';' if self.halt => {
-                self.run.eat(&mut self.cur, 1);
-                self.data();
-            }
-            b'_' => self.word(),
-            _ => {
-                let start = self.cur.pos();
-                self.run.eat(&mut self.cur, 1);
-                self.cur.eat_while(|b| !SPECIAL.contains(b));
-                if self.doc_open.is_some()
-                    && takes_doc(
-                        self.cur.since(start),
-                        self.cur.peek(),
-                        &mut self.in_use,
-                    )
-                {
-                    self.doc_open = None;
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// `?>` ends the statement and the code; PHP swallows one line break
     /// right after it, so whitespace that follows is all the page shows.
     fn close_tag(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(2);
         self.emit.code(self.cur.since(start));
@@ -184,7 +176,7 @@ impl Php<'_, '_, '_> {
 
     /// Copies everything after `__halt_compiler();` unchanged.
     fn data(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.set(self.cur.src_len());
         self.emit.document(self.cur.since(start));
@@ -210,7 +202,7 @@ impl Php<'_, '_, '_> {
     /// `//` and `#` comments end at a line break or at `?>`, whichever
     /// comes first.
     fn line_comment(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         skip_line_comment(&mut self.cur);
         self.emit
@@ -218,7 +210,7 @@ impl Php<'_, '_, '_> {
     }
 
     fn block_comment(&mut self) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(2);
         if !self.cur.skip_block_comment() {
@@ -249,7 +241,7 @@ impl Php<'_, '_, '_> {
     }
 
     fn quoted(&mut self) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(1);
         if !self.cur.skip_quoted(b'\'', true, true) {
@@ -260,7 +252,7 @@ impl Php<'_, '_, '_> {
     }
 
     fn interpolated(&mut self) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         let Some(quote) = self.cur.peek() else {
             return Ok(());
@@ -276,7 +268,7 @@ impl Php<'_, '_, '_> {
         let Some((label, body, nowdoc)) = heredoc_head(self.cur.rest()) else {
             return Ok(false);
         };
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(body);
         if nowdoc {

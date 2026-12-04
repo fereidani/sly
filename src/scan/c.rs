@@ -17,7 +17,7 @@ use crate::{
         is_word_start,
     },
     emit::{Branch, Emitter, Gap, Kind},
-    scan::{Anomaly, is_doc_comment},
+    scan::{Anomaly, Scan, is_doc_comment},
 };
 
 /// The language rules that differ between C and C++.
@@ -88,24 +88,15 @@ struct C<'a, 'e, 'o> {
     expect: Expect,
 }
 
-impl C<'_, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        for _ in 0..=self.cur.src_len() {
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return Ok(());
-            };
-            let before = self.cur.pos();
-            self.step(b)?;
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
-        }
-        Err(Anomaly::Stalled)
+impl<'a, 'o> Scan<'a, 'o> for C<'a, '_, 'o> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
     }
 
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         match b {
             b' ' | b'\t' | 0x0B | 0x0C => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur
                     .eat_while(|b| matches!(b, b' ' | b'\t' | 0x0B | 0x0C));
                 if self.directive {
@@ -115,7 +106,7 @@ impl C<'_, '_, '_> {
                 }
             }
             b'\n' | b'\r' => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur.eat_line_break(true);
                 if std::mem::take(&mut self.directive) {
                     self.emit.keep_break();
@@ -125,7 +116,7 @@ impl C<'_, '_, '_> {
                 self.emit.newline();
             }
             b'\\' if splice_len(self.cur.rest()) > 0 => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur.bump(splice_len(self.cur.rest()));
                 self.emit.splice();
             }
@@ -149,7 +140,9 @@ impl C<'_, '_, '_> {
         }
         Ok(())
     }
+}
 
+impl C<'_, '_, '_> {
     /// Everything that is not whitespace, a splice or a comment.
     fn token(&mut self, b: u8) -> Result<(), Anomaly> {
         let line_begin = std::mem::replace(&mut self.line_begin, false);
@@ -200,7 +193,7 @@ impl C<'_, '_, '_> {
     /// line keeps a space for its indentation and a blank line after it
     /// stays; the next line may then start a directive too.
     fn trigraph_splice(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         self.cur.bump(trigraph_splice_len(self.cur.rest()));
         self.emit.splice_as(b"??/");
         self.line_begin = true;
@@ -222,14 +215,14 @@ impl C<'_, '_, '_> {
                 Some(_) => i += n.max(1),
             }
         }
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         self.cur.copy(i + 1, self.emit);
         true
     }
 
     /// A `//` comment runs on while its line ends in a backslash.
     fn line_comment(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         for _ in 0..=self.cur.remaining() {
             let end = self.cur.line_end(true);
@@ -312,7 +305,7 @@ impl C<'_, '_, '_> {
 
     /// A block comment whose opener, splices included, is `open` bytes.
     fn block_comment(&mut self, open: usize) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(open);
         self.skip_block_comment()?;
@@ -442,7 +435,7 @@ impl C<'_, '_, '_> {
                 spelling.push(first);
             }
             self.run.mark(start);
-            self.run.flush(&self.cur, self.emit);
+            self.flush();
             self.take_splices();
             start = self.cur.pos();
             self.cur.eat_while(is_ident_byte);

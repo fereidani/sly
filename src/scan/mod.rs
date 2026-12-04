@@ -32,7 +32,59 @@ use std::fmt;
 
 use table::specs;
 
-use crate::{emit::Emitter, lang::Lang};
+use crate::{
+    cursor::{Cursor, Run},
+    emit::Emitter,
+    lang::Lang,
+};
+
+/// A scanner that reads its input one token at a time and emits plain
+/// code in runs.
+pub(crate) trait Scan<'a, 'o> {
+    /// The cursor over the input, the run of code not yet emitted, and the
+    /// emitter of the output.
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>);
+
+    /// Reads the token that starts with `b` at the cursor and moves past
+    /// it.
+    fn step(&mut self, b: u8) -> Result<(), Anomaly>;
+
+    /// Runs before each token. Returns true if it read input itself, so
+    /// that no token is read this round.
+    fn before_token(&mut self) -> Result<bool, Anomaly> {
+        Ok(false)
+    }
+
+    /// Checks the state at the end of the input.
+    fn finish(&mut self) -> Result<(), Anomaly> {
+        Ok(())
+    }
+
+    /// Emits the run of code up to the cursor.
+    fn flush(&mut self) {
+        let (cur, run, emit) = self.parts();
+        run.flush(cur, emit);
+    }
+
+    /// Reads every token, then emits the code still pending.
+    fn scan(&mut self) -> Result<(), Anomaly> {
+        // Every round moves the cursor, so the input bounds the rounds.
+        for _ in 0..=self.parts().0.src_len() {
+            if self.before_token()? {
+                continue;
+            }
+            let Some(b) = self.parts().0.peek() else {
+                self.flush();
+                return self.finish();
+            };
+            let before = self.parts().0.pos();
+            self.step(b)?;
+            let after = self.parts().0.pos();
+            debug_assert!(after > before, "scanner must advance");
+        }
+        Err(Anomaly::Stalled)
+    }
+}
 
 /// True for a `///`, `//!`, `/**` or `/*!` documentation comment, but not
 /// for `////`, `/***` or the empty `/**/`.

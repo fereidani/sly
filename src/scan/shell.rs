@@ -11,7 +11,7 @@ use crate::{
         is_word_start,
     },
     emit::{Emitter, Gap, Kind},
-    scan::Anomaly,
+    scan::{Anomaly, Scan},
 };
 
 /// Deepest nesting of quotes and substitutions tracked.
@@ -55,25 +55,16 @@ struct Shell<'a, 'e, 'o> {
     open: usize,
 }
 
-impl Shell<'_, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        for _ in 0..=self.cur.src_len() {
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return Ok(());
-            };
-            let before = self.cur.pos();
-            self.step(b)?;
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
-        }
-        Err(Anomaly::Stalled)
+impl<'a, 'o> Scan<'a, 'o> for Shell<'a, '_, 'o> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
     }
 
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         let next = self.cur.peek_at(1);
         match b {
             b' ' | b'\t' => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur.eat_while(is_blank);
                 self.emit.space();
             }
@@ -88,7 +79,7 @@ impl Shell<'_, '_, '_> {
             // CR escapes the CR.
             b'\\' if next == Some(b'\n') => {
                 let joins = self.joins_word() || !word_start(self.cur.prev());
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur.bump(2);
                 self.emit.splice();
                 if joins {
@@ -125,7 +116,9 @@ impl Shell<'_, '_, '_> {
         }
         Ok(())
     }
+}
 
+impl Shell<'_, '_, '_> {
     /// True if the byte before the cursor is part of the word the cursor
     /// is in, so that a `#` here is no comment.
     fn joins_word(&mut self) -> bool {
@@ -179,7 +172,7 @@ impl Shell<'_, '_, '_> {
     /// blanks inside parentheses are part of it.
     fn regex_operand(&mut self) -> Result<(), Anomaly> {
         self.code(2);
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         self.cur.eat_while(is_blank);
         self.emit.space();
         let start = self.cur.pos();
@@ -234,7 +227,7 @@ impl Shell<'_, '_, '_> {
     }
 
     fn comment(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.set(self.cur.line_end(true));
         let text = self.cur.since(start);
@@ -249,7 +242,7 @@ impl Shell<'_, '_, '_> {
 
     /// A quoted string starting `skip` bytes past the cursor.
     fn quoted(&mut self, skip: usize) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(skip);
         if !skip_quotes(&mut self.cur)? {
@@ -262,7 +255,7 @@ impl Shell<'_, '_, '_> {
     /// `((...))` or `$((...))`, copied as one literal so that `<<` inside
     /// is not taken for a heredoc.
     fn arithmetic(&mut self, skip: usize) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(skip + 1);
         if !self.cur.skip_delimited(b'(') {

@@ -17,7 +17,7 @@ use crate::{
     bytes::{leading, trailing},
     cursor::{Cursor, Run, closing_bracket, is_word_byte, utf8_width},
     emit::{Emitter, Gap, Kind},
-    scan::Anomaly,
+    scan::{Anomaly, Scan},
 };
 
 /// A line comment marker.
@@ -400,34 +400,16 @@ enum CopyState {
     Rows,
 }
 
-impl Scanner<'_, '_, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        for _ in 0..=self.cur.src_len() {
-            if std::mem::take(&mut self.line_begin) {
-                self.indentation();
-            }
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return Ok(());
-            };
-            let before = self.cur.pos();
-            self.step(b)?;
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
-        }
-        Err(Anomaly::Stalled)
+impl<'a, 'o> Scan<'a, 'o> for Scanner<'a, '_, 'o, '_> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
     }
 
-    /// Keeps a line's indentation where the layout needs it. Blank lines
-    /// keep nothing.
-    fn indentation(&mut self) {
-        if self.table.layout == Layout::Free {
-            return;
+    fn before_token(&mut self) -> Result<bool, Anomaly> {
+        if std::mem::take(&mut self.line_begin) {
+            self.indentation();
         }
-        let start = self.cur.pos();
-        self.cur.eat_while(|b| matches!(b, b' ' | b'\t' | 0x0C));
-        if !matches!(self.cur.peek(), None | Some(b'\n' | b'\r')) {
-            self.emit.indent_with(self.cur.since(start));
-        }
+        Ok(false)
     }
 
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
@@ -446,7 +428,7 @@ impl Scanner<'_, '_, '_, '_> {
         }
         match b {
             b' ' | b'\t' | 0x0B | 0x0C => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 let start = self.cur.pos();
                 self.cur
                     .eat_while(|b| matches!(b, b' ' | b'\t' | 0x0B | 0x0C));
@@ -457,7 +439,7 @@ impl Scanner<'_, '_, '_, '_> {
                 }
             }
             b'\n' | b'\r' => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.gap |= !std::mem::take(&mut self.line_code);
                 self.cur.eat_line_break(true);
                 if std::mem::take(&mut self.directive) {
@@ -483,6 +465,21 @@ impl Scanner<'_, '_, '_, '_> {
             _ => self.code(),
         }
         Ok(())
+    }
+}
+
+impl Scanner<'_, '_, '_, '_> {
+    /// Keeps a line's indentation where the layout needs it. Blank lines
+    /// keep nothing.
+    fn indentation(&mut self) {
+        if self.table.layout == Layout::Free {
+            return;
+        }
+        let start = self.cur.pos();
+        self.cur.eat_while(|b| matches!(b, b' ' | b'\t' | 0x0C));
+        if !matches!(self.cur.peek(), None | Some(b'\n' | b'\r')) {
+            self.emit.indent_with(self.cur.since(start));
+        }
     }
 
     /// True if blank lines follow the cursor and then a line starting
@@ -629,7 +626,7 @@ impl Scanner<'_, '_, '_, '_> {
 
     /// Emits the bytes from the cursor to `end` as one literal.
     fn literal_to(&mut self, end: usize) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         (self.line_code, self.gap) = (true, false);
         let start = self.cur.pos();
         self.cur.set(end);

@@ -18,7 +18,7 @@ use crate::{
     bytes::{is_blank, leading, trailing, trim_start},
     cursor::{ByteSet, Cursor, Run, byte_set, utf8_width},
     emit::{Emitter, Gap, Kind},
-    scan::Anomaly,
+    scan::{Anomaly, Scan},
 };
 
 /// Compresses PowerShell source into `emit`.
@@ -54,25 +54,16 @@ struct PowerShell<'a, 'e, 'o> {
     plain_until: usize,
 }
 
-impl PowerShell<'_, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        for _ in 0..=self.cur.src_len() {
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return Ok(());
-            };
-            let before = self.cur.pos();
-            self.step(b)?;
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
-        }
-        Err(Anomaly::Stalled)
+impl<'a, 'o> Scan<'a, 'o> for PowerShell<'a, '_, 'o> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
     }
 
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         let next = self.cur.peek_at(1);
         match (b, next) {
             (b' ' | b'\t' | 0x0B | 0x0C, _) => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur
                     .eat_while(|b| matches!(b, b' ' | b'\t' | 0x0B | 0x0C));
                 self.emit.space();
@@ -110,7 +101,9 @@ impl PowerShell<'_, '_, '_> {
         }
         Ok(())
     }
+}
 
+impl PowerShell<'_, '_, '_> {
     /// Copies a literal whose opening of `open` bytes is at the cursor,
     /// with `skip` finding its end.
     fn literal(
@@ -118,7 +111,7 @@ impl PowerShell<'_, '_, '_> {
         open: usize,
         skip: impl FnOnce(&mut Cursor<'_>) -> bool,
     ) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(open);
         if !skip(&mut self.cur) {
@@ -134,17 +127,17 @@ impl PowerShell<'_, '_, '_> {
     fn backtick(&mut self, next: Option<u8>) {
         match next {
             Some(b'\n') => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur.bump(2);
                 self.emit.splice_as(b"`");
             }
             Some(b'\r') if self.cur.peek_at(2) == Some(b'\n') => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur.bump(3);
                 self.emit.splice_as(b"`\r");
             }
             Some(b'\r') => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur.copy(2, self.emit);
             }
             Some(b' ' | b'\t' | 0x0B | 0x0C) => {
@@ -196,7 +189,7 @@ impl PowerShell<'_, '_, '_> {
                 return Err(Anomaly::AmbiguousLiteral);
             }
         }
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         self.cur.set(probe.pos());
         self.emit.literal(self.cur.since(start));
         Ok(())
@@ -220,7 +213,7 @@ impl PowerShell<'_, '_, '_> {
         if mixed {
             return Err(Anomaly::AmbiguousLiteral);
         }
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.set(probe.pos());
         self.emit.literal(self.cur.since(start));
@@ -243,7 +236,7 @@ impl PowerShell<'_, '_, '_> {
     }
 
     fn line_comment(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.set(self.cur.line_end(true));
         let text = self.cur.since(start);
@@ -325,7 +318,7 @@ impl PowerShell<'_, '_, '_> {
     /// A `<# ... #>` comment, which does not nest and always reads as a
     /// space, even across lines. Comment-based help is documentation.
     fn block_comment(&mut self) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(2);
         let Some(i) = memmem::find(self.cur.rest(), b"#>") else {

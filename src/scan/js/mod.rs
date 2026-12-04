@@ -17,7 +17,7 @@ use crate::{
     bytes::{leading, trim_start},
     cursor::{Cursor, Run, is_ident_byte, is_word_start},
     emit::{Emitter, Gap, Kind},
-    scan::Anomaly,
+    scan::{Anomaly, Scan},
 };
 
 /// Deepest bracket, template and JSX nesting tracked.
@@ -174,7 +174,7 @@ pub fn run(
     dialect: Dialect,
     emit: &mut Emitter<'_>,
 ) -> Result<(), Anomaly> {
-    Js {
+    let mut js = Js {
         cur: Cursor::new(src),
         emit,
         run: Run::default(),
@@ -186,8 +186,9 @@ pub fn run(
         fresh: true,
         chunk: 0,
         specifier: false,
-    }
-    .scan()
+    };
+    js.hashbang();
+    js.scan()
 }
 
 struct Js<'a, 'e, 'o> {
@@ -209,32 +210,33 @@ struct Js<'a, 'e, 'o> {
     specifier: bool,
 }
 
-impl Js<'_, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        self.hashbang();
-        for _ in 0..=self.cur.src_len() {
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return if self.len == 0 {
-                    Ok(())
-                } else {
-                    Err(Anomaly::Unclosed)
-                };
-            };
-            let before = self.cur.pos();
-            match self.top() {
-                Some(Frame::Template) => self.template()?,
-                Some(Frame::JsxTag { closing, angle }) => {
-                    self.jsx_tag(b, closing, angle)?;
-                }
-                Some(Frame::JsxText) => self.jsx_text()?,
-                _ => self.code(b)?,
-            }
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
-        }
-        Err(Anomaly::Stalled)
+impl<'a, 'o> Scan<'a, 'o> for Js<'a, '_, 'o> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
     }
 
+    fn finish(&mut self) -> Result<(), Anomaly> {
+        if self.len == 0 {
+            Ok(())
+        } else {
+            Err(Anomaly::Unclosed)
+        }
+    }
+
+    /// Reads the token at the cursor by what the innermost frame holds.
+    fn step(&mut self, b: u8) -> Result<(), Anomaly> {
+        match self.top() {
+            Some(Frame::Template) => self.template(),
+            Some(Frame::JsxTag { closing, angle }) => {
+                self.jsx_tag(b, closing, angle)
+            }
+            Some(Frame::JsxText) => self.jsx_text(),
+            _ => self.code(b),
+        }
+    }
+}
+
+impl Js<'_, '_, '_> {
     fn hashbang(&mut self) {
         if self.cur.at(b"#!") {
             self.cur.set(self.line_end());
@@ -290,7 +292,7 @@ impl Js<'_, '_, '_> {
             }
             b'\'' | b'"' => self.string(b),
             b'`' => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.chunk = self.cur.pos();
                 self.cur.bump(1);
                 self.push(Frame::Template)?;
@@ -314,7 +316,7 @@ impl Js<'_, '_, '_> {
 
     /// A line break, or a U+2028 or U+2029 when `separator` is set.
     fn line_terminator(&mut self, separator: bool) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         if separator {
             self.cur.bump(3);
         } else {
@@ -326,7 +328,7 @@ impl Js<'_, '_, '_> {
 
     /// Whitespace that starts with a `width`-byte character.
     fn space(&mut self, width: usize) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         self.cur.bump(width);
         self.cur
             .eat_while(|b| matches!(b, b' ' | b'\t' | 0x0B | 0x0C));
@@ -364,7 +366,7 @@ impl Js<'_, '_, '_> {
     }
 
     fn line_comment(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.set(self.line_end());
         let text = self.cur.since(start);
@@ -372,7 +374,7 @@ impl Js<'_, '_, '_> {
     }
 
     fn block_comment(&mut self) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(2);
         if !self.cur.skip_block_comment() {
@@ -425,14 +427,14 @@ impl Js<'_, '_, '_> {
 
     /// Emits the next `len` bytes as a literal operand.
     fn literal_of(&mut self, len: usize) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         self.cur.copy(len, self.emit);
         self.prev = Prev::Operand;
     }
 
     /// Quoted strings end at the line; an unterminated one is copied as is.
     fn string(&mut self, quote: u8) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(1);
         self.cur.skip_quoted(quote, true, false);
@@ -516,7 +518,7 @@ impl Js<'_, '_, '_> {
             ) => Prev::Operand,
             (b'}', Frame::Brace(Brace::Block)) => Prev::CloseBlock,
             (b'}', Frame::Brace(Brace::Subst)) => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.pop();
                 self.chunk = self.cur.pos();
                 self.cur.bump(1);

@@ -11,7 +11,7 @@ use crate::{
     bytes::{leading, run_len},
     cursor::{ByteSet, Cursor, Run, byte_set},
     emit::{Emitter, Gap, Kind},
-    scan::Anomaly,
+    scan::{Anomaly, Scan},
 };
 
 /// Deepest nesting of braces and interpolations.
@@ -60,29 +60,24 @@ struct Nix<'a, 'e, 'o> {
     header: bool,
 }
 
-impl Nix<'_, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        for _ in 0..=self.cur.src_len() {
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return if self.depth == 0 {
-                    Ok(())
-                } else {
-                    Err(Anomaly::Unclosed)
-                };
-            };
-            let before = self.cur.pos();
-            self.step(b)?;
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
+impl<'a, 'o> Scan<'a, 'o> for Nix<'a, '_, 'o> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
+    }
+
+    fn finish(&mut self) -> Result<(), Anomaly> {
+        if self.depth == 0 {
+            Ok(())
+        } else {
+            Err(Anomaly::Unclosed)
         }
-        Err(Anomaly::Stalled)
     }
 
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         let next = self.cur.peek_at(1);
         match (b, next) {
             (b' ' | b'\t', _) => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur.eat_while(|b| matches!(b, b' ' | b'\t'));
                 self.emit.space();
             }
@@ -99,7 +94,9 @@ impl Nix<'_, '_, '_> {
         }
         Ok(())
     }
+}
 
+impl Nix<'_, '_, '_> {
     /// Operators and other bytes that no word, string or comment starts
     /// with.
     fn punct(&mut self) {
@@ -176,7 +173,7 @@ impl Nix<'_, '_, '_> {
     /// the next `${`.
     fn string(&mut self, skip: usize, indented: bool) -> Result<(), Anomaly> {
         self.header = false;
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(skip);
         let interp = if indented {
@@ -193,7 +190,7 @@ impl Nix<'_, '_, '_> {
     }
 
     fn line_comment(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.set(self.cur.line_end(true));
         let text = self.cur.since(start);
@@ -211,7 +208,7 @@ impl Nix<'_, '_, '_> {
     /// byte for byte since its body is Markdown.
     fn block_comment(&mut self) -> Result<(), Anomaly> {
         self.header = false;
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(2);
         if !self.cur.skip_block_comment() {

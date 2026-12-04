@@ -8,7 +8,7 @@ use super::{Brace, Dialect, Frame, Js, Prev, is_ident_start, skip_spaces};
 use crate::{
     bytes::{is_blank, leading, trim_end, trim_start},
     cursor::{is_ident_byte, is_word_start},
-    scan::Anomaly,
+    scan::{Anomaly, Scan},
 };
 
 impl Js<'_, '_, '_> {
@@ -71,7 +71,7 @@ impl Js<'_, '_, '_> {
                 self.run.eat(&mut self.cur, 1);
             }
             b' ' | b'\t' => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur.eat_while(is_blank);
                 self.emit.hard_space();
             }
@@ -94,7 +94,7 @@ impl Js<'_, '_, '_> {
             }
             b'{' => self.jsx_expression()?,
             b'"' | b'\'' => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 let start = self.cur.pos();
                 self.cur.bump(1);
                 if !self.cur.skip_quoted(b, false, true) {
@@ -116,7 +116,7 @@ impl Js<'_, '_, '_> {
         let rest = self.cur.rest();
         let n = memchr2(b'<', b'{', rest).unwrap_or(rest.len());
         if n > 0 {
-            self.run.flush(&self.cur, self.emit);
+            self.flush();
             let start = self.cur.pos();
             self.cur.bump(n);
             self.text(self.cur.since(start));

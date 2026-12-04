@@ -12,7 +12,7 @@ use crate::{
     cursor::{ByteSet, Cursor, Run, byte_set, is_word_byte, is_word_start},
     emit::{Emitter, Gap, Kind},
     lang::Lang,
-    scan::{Anomaly, coding},
+    scan::{Anomaly, Scan, coding},
 };
 
 /// `CPython`'s limit on nested indentation levels.
@@ -115,30 +115,16 @@ struct Python<'a, 'e, 'o> {
     spliced: bool,
 }
 
-impl Python<'_, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        for _ in 0..=self.cur.src_len() {
-            if std::mem::take(&mut self.line_begin) {
-                self.indentation()?;
-            }
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return Ok(());
-            };
-            let before = self.cur.pos();
-            self.step(b)?;
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
-        }
-        Err(Anomaly::Stalled)
+impl<'a, 'o> Scan<'a, 'o> for Python<'a, '_, 'o> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
     }
 
-    fn shebang(&mut self) {
-        // The `#!` line may itself declare the encoding.
-        let kind = match self.coding {
-            Some((0, kind)) => kind,
-            _ => Kind::Directive,
-        };
-        self.cur.shebang(self.emit, kind);
+    fn before_token(&mut self) -> Result<bool, Anomaly> {
+        if std::mem::take(&mut self.line_begin) {
+            self.indentation()?;
+        }
+        Ok(false)
     }
 
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
@@ -154,7 +140,7 @@ impl Python<'_, '_, '_> {
         }
         match b {
             b' ' | b'\t' | 0x0C => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur.eat_while(|b| matches!(b, b' ' | b'\t' | 0x0C));
                 self.emit.space();
             }
@@ -186,6 +172,17 @@ impl Python<'_, '_, '_> {
             }
         }
         Ok(())
+    }
+}
+
+impl Python<'_, '_, '_> {
+    fn shebang(&mut self) {
+        // The `#!` line may itself declare the encoding.
+        let kind = match self.coding {
+            Some((0, kind)) => kind,
+            _ => Kind::Directive,
+        };
+        self.cur.shebang(self.emit, kind);
     }
 
     /// Measures a line's indentation the way `CPython`'s tokenizer does and
@@ -283,7 +280,7 @@ impl Python<'_, '_, '_> {
     /// must not read as a declaration either, since dropping the
     /// comments above it may move it to the first line.
     fn comment(&mut self) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.set(self.cur.line_end(true));
         let text = self.cur.since(start);
@@ -322,7 +319,7 @@ impl Python<'_, '_, '_> {
             matches!(b, b' ' | b'\t' | 0x0C)
         });
         let breaks = matches!(rest.get(1 + blanks), Some(b'\n' | b'\r'));
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         if breaks && blanks == 0 {
             self.cur.bump(1);
             self.cur.eat_line_break(true);

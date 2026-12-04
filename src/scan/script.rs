@@ -15,7 +15,7 @@ use crate::{
     },
     emit::{Emitter, Gap, Kind},
     lang::Lang,
-    scan::{Anomaly, coding},
+    scan::{Anomaly, Scan, coding},
 };
 
 /// Words that are always followed by an expression, so a `/` after them
@@ -179,23 +179,61 @@ struct Script<'a, 'e, 'o> {
     coding: Option<(usize, Kind)>,
 }
 
-impl<'a> Script<'a, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        for _ in 0..=self.cur.src_len() {
-            if std::mem::take(&mut self.line_begin) && self.line_start() {
-                continue;
-            }
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return Ok(());
-            };
-            let before = self.cur.pos();
-            self.step(b)?;
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
-        }
-        Err(Anomaly::Stalled)
+impl<'a, 'o> Scan<'a, 'o> for Script<'a, '_, 'o> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
     }
 
+    fn before_token(&mut self) -> Result<bool, Anomaly> {
+        Ok(std::mem::take(&mut self.line_begin) && self.line_start())
+    }
+
+    fn step(&mut self, b: u8) -> Result<(), Anomaly> {
+        let next = self.cur.peek_at(1);
+        if !b.is_ascii_whitespace() {
+            self.declared = std::mem::take(&mut self.decl);
+        }
+        match b {
+            b' ' | b'\t' | 0x0B | 0x0C => {
+                self.flush();
+                self.cur
+                    .eat_while(|b| matches!(b, b' ' | b'\t' | 0x0B | 0x0C));
+                self.emit.space();
+            }
+            b'\n' | b'\r' => {
+                self.run.line_break(&mut self.cur, self.emit);
+                self.heredocs.bodies(&mut self.cur, self.emit);
+                self.line_begin = true;
+                // A Ruby line break ends a complete statement, so an
+                // operand may follow; in Perl it is plain whitespace.
+                if self.dialect == Dialect::Ruby {
+                    if self.prev != Prev::Operator {
+                        self.scopes.end_statement();
+                    }
+                    self.prev = Prev::Operator;
+                }
+            }
+            b'#' => self.comment()?,
+            b'\\' if matches!(next, Some(b'\n' | b'\r')) => {
+                self.flush();
+                self.cur.bump(1);
+                self.cur.eat_line_break(true);
+                self.emit.splice();
+            }
+            // Perl's reference operator, as in `\"str"` or `\@list`.
+            b'\\' => self.code(1, Prev::Operator),
+            b'$' if next
+                .is_some_and(|c| c.is_ascii_punctuation() && c != b'{') =>
+            {
+                self.operand(2);
+            }
+            _ => self.token(b, next)?,
+        }
+        Ok(())
+    }
+}
+
+impl<'a> Script<'a, '_, '_> {
     /// Embedded documentation and `__END__`, which only count at the start
     /// of a line. Returns true if something was consumed.
     fn line_start(&mut self) -> bool {
@@ -212,7 +250,7 @@ impl<'a> Script<'a, '_, '_> {
         if !open {
             return false;
         }
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.set(self.cur.line_end(true));
         for _ in 0..=self.cur.remaining() {
@@ -265,7 +303,7 @@ impl<'a> Script<'a, '_, '_> {
         if !(whole || ruby && blanks > 0) {
             return false;
         }
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         if whole || blanks == after.len() {
             self.cur.set(self.cur.src_len());
@@ -277,50 +315,6 @@ impl<'a> Script<'a, '_, '_> {
             self.statement = false;
         }
         true
-    }
-
-    fn step(&mut self, b: u8) -> Result<(), Anomaly> {
-        let next = self.cur.peek_at(1);
-        if !b.is_ascii_whitespace() {
-            self.declared = std::mem::take(&mut self.decl);
-        }
-        match b {
-            b' ' | b'\t' | 0x0B | 0x0C => {
-                self.run.flush(&self.cur, self.emit);
-                self.cur
-                    .eat_while(|b| matches!(b, b' ' | b'\t' | 0x0B | 0x0C));
-                self.emit.space();
-            }
-            b'\n' | b'\r' => {
-                self.run.line_break(&mut self.cur, self.emit);
-                self.heredocs.bodies(&mut self.cur, self.emit);
-                self.line_begin = true;
-                // A Ruby line break ends a complete statement, so an
-                // operand may follow; in Perl it is plain whitespace.
-                if self.dialect == Dialect::Ruby {
-                    if self.prev != Prev::Operator {
-                        self.scopes.end_statement();
-                    }
-                    self.prev = Prev::Operator;
-                }
-            }
-            b'#' => self.comment()?,
-            b'\\' if matches!(next, Some(b'\n' | b'\r')) => {
-                self.run.flush(&self.cur, self.emit);
-                self.cur.bump(1);
-                self.cur.eat_line_break(true);
-                self.emit.splice();
-            }
-            // Perl's reference operator, as in `\"str"` or `\@list`.
-            b'\\' => self.code(1, Prev::Operator),
-            b'$' if next
-                .is_some_and(|c| c.is_ascii_punctuation() && c != b'{') =>
-            {
-                self.operand(2);
-            }
-            _ => self.token(b, next)?,
-        }
-        Ok(())
     }
 
     /// Everything that is not whitespace, a comment, a splice or a
@@ -406,7 +400,7 @@ impl<'a> Script<'a, '_, '_> {
 
     /// A Ruby symbol naming an operator method, as in `inject(:/)`.
     fn operator_symbol(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(1);
         self.cur.eat_while(is_operator_name);
@@ -505,7 +499,7 @@ impl<'a> Script<'a, '_, '_> {
     /// must not read as a declaration either, since dropping the
     /// comments above it may move it to the first line.
     fn comment(&mut self) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.set(self.cur.line_end(true));
         let text = self.cur.since(start);
@@ -598,7 +592,7 @@ impl<'a> Script<'a, '_, '_> {
         if rest.get(width).is_some_and(|&b| is_word_byte(b)) {
             return false;
         }
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(width);
         self.literal_from(start);
@@ -720,7 +714,7 @@ impl<'a> Script<'a, '_, '_> {
         }
         // The rest of the file is data, wherever the marker is.
         self.run.mark(start);
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let data = self.cur.pos();
         self.cur.set(self.cur.src_len());
         self.emit.document(self.cur.since(data));

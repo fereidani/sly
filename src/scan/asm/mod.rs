@@ -17,7 +17,7 @@ use crate::{
     bytes::{leading, trim_end},
     cursor::{ByteSet, Cursor, Run, byte_set, is_word_byte},
     emit::{Emitter, Gap, Kind},
-    scan::Anomaly,
+    scan::{Anomaly, Scan},
 };
 
 /// The assembler a file is written for.
@@ -135,28 +135,20 @@ struct Asm<'a, 'e, 'o> {
     keep_blank: bool,
 }
 
-impl<'a> Asm<'a, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        for _ in 0..=self.cur.src_len() {
-            if std::mem::take(&mut self.line_begin) && self.begin_line()? {
-                continue;
-            }
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return Ok(());
-            };
-            let before = self.cur.pos();
-            self.step(b)?;
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
-        }
-        Err(Anomaly::Stalled)
+impl<'a, 'o> Scan<'a, 'o> for Asm<'a, '_, 'o> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
+    }
+
+    fn before_token(&mut self) -> Result<bool, Anomaly> {
+        Ok(std::mem::take(&mut self.line_begin) && self.begin_line()?)
     }
 
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         let next = self.cur.peek_at(1);
         match b {
             b' ' | b'\t' | b'\r' => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur.eat_while(|b| matches!(b, b' ' | b'\t' | b'\r'));
                 self.emit.space();
             }
@@ -186,7 +178,9 @@ impl<'a> Asm<'a, '_, '_> {
         }
         Ok(())
     }
+}
 
+impl<'a> Asm<'a, '_, '_> {
     /// Plain code up to the next byte that may start something else.
     fn code_byte(&mut self) {
         let start = self.cur.pos();
@@ -212,7 +206,7 @@ impl<'a> Asm<'a, '_, '_> {
     }
 
     fn newline(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let line = self.cur.slice(self.line, self.cur.pos());
         let continued = trim_end(line, |b| matches!(b, b' ' | b'\t' | b'\r'))
             .ends_with(b"\\");
@@ -291,7 +285,7 @@ impl<'a> Asm<'a, '_, '_> {
 
     /// A comment from the cursor to the end of the line.
     fn line_comment(&mut self, kind: Kind) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.set(self.text_end());
         let text = self.cur.since(start);
@@ -345,7 +339,7 @@ impl<'a> Asm<'a, '_, '_> {
     }
 
     fn block_comment(&mut self) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(2);
         if !self.cur.skip_block_comment() {
@@ -389,7 +383,7 @@ impl<'a> Asm<'a, '_, '_> {
             matches!(b, b' ' | b'\t')
         });
         let breaks = matches!(rest.get(1 + blanks), Some(b'\n' | b'\r'));
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         if breaks && blanks == 0 && self.syntax.splices {
             self.cur.bump(1);
             self.cur.eat_line_break(false);
@@ -408,7 +402,7 @@ impl<'a> Asm<'a, '_, '_> {
     /// A string in double quotes or, in NASM, backquotes. It ends at its
     /// line; only some dialects have escapes.
     fn string(&mut self, quote: u8) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(1);
         let escapes = !matches!(
@@ -433,7 +427,7 @@ impl<'a> Asm<'a, '_, '_> {
             Dialect::Gas | Dialect::GasCpp => {
                 if self.syntax.dialect == Dialect::GasCpp {
                     if let Some(len) = paired_quote(rest) {
-                        self.run.flush(&self.cur, self.emit);
+                        self.flush();
                         self.cur.copy(len, self.emit);
                         self.wrote();
                         return Ok(());
@@ -455,7 +449,7 @@ impl<'a> Asm<'a, '_, '_> {
                 self.wrote();
             }
             Dialect::Go => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 let start = self.cur.pos();
                 self.cur.bump(1);
                 self.cur.skip_quoted_to_lf(b'\'');
@@ -487,7 +481,7 @@ impl<'a> Asm<'a, '_, '_> {
         let Some(close) = memchr::memchr(delim, body) else {
             return Err(Anomaly::UnterminatedComment);
         };
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = probe.pos();
         self.cur.set(start + word.len() + blanks + 1 + close);
         let end = self.text_end();

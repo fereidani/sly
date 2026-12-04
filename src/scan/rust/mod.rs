@@ -14,7 +14,7 @@ use crate::{
         ByteSet, Cursor, Run, byte_set, is_word_byte, is_word_start, utf8_width,
     },
     emit::{Emitter, Gap, Kind},
-    scan::{Anomaly, is_doc_comment},
+    scan::{Anomaly, Scan, is_doc_comment},
 };
 
 /// Compresses Rust source into `emit`.
@@ -49,20 +49,36 @@ struct Rust<'a, 'e, 'o> {
     builtin_until: usize,
 }
 
-impl Rust<'_, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        for _ in 0..=self.cur.src_len() {
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return Ok(());
-            };
-            let before = self.cur.pos();
-            self.step(b)?;
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
-        }
-        Err(Anomaly::Stalled)
+impl<'a, 'o> Scan<'a, 'o> for Rust<'a, '_, 'o> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
     }
 
+    fn step(&mut self, b: u8) -> Result<(), Anomaly> {
+        match b {
+            b' ' | b'\t' | b'\r' | 0x0B | 0x0C => self.whitespace(),
+            0xC2 | 0xE2 if unicode_space_width(self.cur.rest()) > 0 => {
+                self.whitespace();
+            }
+            b'\n' => {
+                self.flush();
+                self.cur.bump(1);
+                self.emit.newline();
+            }
+            b'/' if self.cur.peek_at(1) == Some(b'/') => self.line_comment(),
+            b'/' if self.cur.peek_at(1) == Some(b'*') => {
+                self.block_comment()?;
+            }
+            b'"' => self.string(self.cur.pos())?,
+            b'\'' => self.quote(),
+            b if is_word_start(b) => self.word()?,
+            _ => self.punct(),
+        }
+        Ok(())
+    }
+}
+
+impl Rust<'_, '_, '_> {
     /// `#!` on the first line is a shebang unless `[` follows, which makes
     /// it an inner attribute. Like rustc, the check looks past whitespace
     /// and comments that are not documentation.
@@ -109,29 +125,6 @@ impl Rust<'_, '_, '_> {
         Ok(())
     }
 
-    fn step(&mut self, b: u8) -> Result<(), Anomaly> {
-        match b {
-            b' ' | b'\t' | b'\r' | 0x0B | 0x0C => self.whitespace(),
-            0xC2 | 0xE2 if unicode_space_width(self.cur.rest()) > 0 => {
-                self.whitespace();
-            }
-            b'\n' => {
-                self.run.flush(&self.cur, self.emit);
-                self.cur.bump(1);
-                self.emit.newline();
-            }
-            b'/' if self.cur.peek_at(1) == Some(b'/') => self.line_comment(),
-            b'/' if self.cur.peek_at(1) == Some(b'*') => {
-                self.block_comment()?;
-            }
-            b'"' => self.string(self.cur.pos())?,
-            b'\'' => self.quote(),
-            b if is_word_start(b) => self.word()?,
-            _ => self.punct(),
-        }
-        Ok(())
-    }
-
     /// Punctuation and numbers. They hold the brackets and semicolons
     /// that end an item an attribute macro reads, and the `#` that starts
     /// an attribute.
@@ -149,7 +142,7 @@ impl Rust<'_, '_, '_> {
             }
             self.cur.bump(1);
             if self.item.ends(b) {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.emit.hold_spacing(false);
             }
         }
@@ -192,7 +185,7 @@ impl Rust<'_, '_, '_> {
 
     /// Whitespace other than line breaks, collapsed to one space.
     fn whitespace(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         for _ in 0..self.cur.remaining() {
             let width = space_width(self.cur.rest());
             if width == 0 || self.cur.peek() == Some(b'\n') {
@@ -204,7 +197,7 @@ impl Rust<'_, '_, '_> {
     }
 
     fn line_comment(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.set(self.cur.line_end(false));
         let text = self.cur.since(start);
@@ -215,7 +208,7 @@ impl Rust<'_, '_, '_> {
     }
 
     fn block_comment(&mut self) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(2);
         if !self.cur.skip_nested_comment() {

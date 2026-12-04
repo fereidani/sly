@@ -8,7 +8,7 @@ use crate::{
     bytes::{is_blank, leading},
     cursor::{Cursor, Run},
     emit::{Emitter, Gap, Kind},
-    scan::Anomaly,
+    scan::{Anomaly, Scan},
 };
 
 /// Compresses YAML into `emit`.
@@ -91,23 +91,72 @@ struct Yaml<'a, 'e, 'o> {
     plain: Option<usize>,
 }
 
-impl Yaml<'_, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        for _ in 0..=self.cur.src_len() {
-            if std::mem::take(&mut self.line_begin) && self.begin_line() {
-                continue;
-            }
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return Ok(());
-            };
-            let before = self.cur.pos();
-            self.step(b)?;
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
-        }
-        Err(Anomaly::Stalled)
+impl<'a, 'o> Scan<'a, 'o> for Yaml<'a, '_, 'o> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
     }
 
+    fn before_token(&mut self) -> Result<bool, Anomaly> {
+        Ok(std::mem::take(&mut self.line_begin) && self.begin_line())
+    }
+
+    fn step(&mut self, b: u8) -> Result<(), Anomaly> {
+        match b {
+            b' ' | b'\t' => {
+                self.flush();
+                let start = self.cur.pos();
+                self.cur.eat_while(is_blank);
+                self.emit.space_with(self.cur.since(start));
+            }
+            b'\n' | b'\r' => {
+                self.flush();
+                let block = self.block_indicator();
+                self.end_line(block.is_some());
+                self.cur.eat_line_break(true);
+                self.emit.newline();
+                // After a block body the cursor rests before that body's
+                // last line break, which the next step handles.
+                let body = block.is_some_and(|min| self.block_body(min));
+                if body {
+                    self.line = LineState::default();
+                } else {
+                    self.line_begin = true;
+                }
+            }
+            b'#' if matches!(
+                self.cur.prev(),
+                None | Some(b' ' | b'\t' | b'\n' | b'\r')
+            ) =>
+            {
+                self.flush();
+                let start = self.cur.pos();
+                self.cur.set(self.cur.line_end(true));
+                let text = self.cur.since(start);
+                // cloud-init reads its format from the first line, and
+                // editors read a schema from a modeline.
+                let first = self
+                    .cur
+                    .slice(0, start)
+                    .iter()
+                    .all(|&b| !matches!(b, b'\n' | b'\r'));
+                self.line.comment = true;
+                let kind = if (first && text.starts_with(b"#cloud-config"))
+                    || text.starts_with(b"# yaml-language-server:")
+                {
+                    Kind::Directive
+                } else {
+                    Kind::Plain
+                };
+                self.emit.comment(text, kind, Gap::Space);
+            }
+            b'"' | b'\'' if self.opens_scalar() => self.quoted(b)?,
+            _ => self.token(),
+        }
+        Ok(())
+    }
+}
+
+impl Yaml<'_, '_, '_> {
     /// Handles a line's indentation. Blank lines are kept; lines holding
     /// only a comment vanish. Returns true if the whole line was handled.
     fn begin_line(&mut self) -> bool {
@@ -171,61 +220,6 @@ impl Yaml<'_, '_, '_> {
             ..LineState::default()
         };
         false
-    }
-
-    fn step(&mut self, b: u8) -> Result<(), Anomaly> {
-        match b {
-            b' ' | b'\t' => {
-                self.run.flush(&self.cur, self.emit);
-                let start = self.cur.pos();
-                self.cur.eat_while(is_blank);
-                self.emit.space_with(self.cur.since(start));
-            }
-            b'\n' | b'\r' => {
-                self.run.flush(&self.cur, self.emit);
-                let block = self.block_indicator();
-                self.end_line(block.is_some());
-                self.cur.eat_line_break(true);
-                self.emit.newline();
-                // After a block body the cursor rests before that body's
-                // last line break, which the next step handles.
-                let body = block.is_some_and(|min| self.block_body(min));
-                if body {
-                    self.line = LineState::default();
-                } else {
-                    self.line_begin = true;
-                }
-            }
-            b'#' if matches!(
-                self.cur.prev(),
-                None | Some(b' ' | b'\t' | b'\n' | b'\r')
-            ) =>
-            {
-                self.run.flush(&self.cur, self.emit);
-                let start = self.cur.pos();
-                self.cur.set(self.cur.line_end(true));
-                let text = self.cur.since(start);
-                // cloud-init reads its format from the first line, and
-                // editors read a schema from a modeline.
-                let first = self
-                    .cur
-                    .slice(0, start)
-                    .iter()
-                    .all(|&b| !matches!(b, b'\n' | b'\r'));
-                self.line.comment = true;
-                let kind = if (first && text.starts_with(b"#cloud-config"))
-                    || text.starts_with(b"# yaml-language-server:")
-                {
-                    Kind::Directive
-                } else {
-                    Kind::Plain
-                };
-                self.emit.comment(text, kind, Gap::Space);
-            }
-            b'"' | b'\'' if self.opens_scalar() => self.quoted(b)?,
-            _ => self.token(),
-        }
-        Ok(())
     }
 
     /// A plain token: text up to a blank, a line break, `#` or a quote.
@@ -314,7 +308,7 @@ impl Yaml<'_, '_, '_> {
     }
 
     fn quoted(&mut self, quote: u8) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.note_bare(start);
         self.cur.bump(1);

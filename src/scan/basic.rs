@@ -19,7 +19,7 @@ use crate::{
     cursor::{Cursor, Run, is_word_byte, is_word_start},
     emit::{Emitter, Gap, Kind},
     scan::{
-        Anomaly,
+        Anomaly, Scan,
         table::{skip_form, specs::VB_STRINGS},
     },
 };
@@ -159,18 +159,9 @@ struct Basic<'a, 'e, 'o> {
     attr: Option<u32>,
 }
 
-impl Basic<'_, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        for _ in 0..=self.cur.src_len() {
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return Ok(());
-            };
-            let before = self.cur.pos();
-            self.step(b)?;
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
-        }
-        Err(Anomaly::Stalled)
+impl<'a, 'o> Scan<'a, 'o> for Basic<'a, '_, 'o> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
     }
 
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
@@ -185,7 +176,7 @@ impl Basic<'_, '_, '_> {
         }
         match b {
             b' ' | b'\t' => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur.eat_while(is_blank);
                 self.emit.space();
             }
@@ -205,9 +196,11 @@ impl Basic<'_, '_, '_> {
         }
         Ok(())
     }
+}
 
+impl Basic<'_, '_, '_> {
     fn line_break(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         self.cur.eat_line_break(true);
         if std::mem::take(&mut self.directive) {
             self.emit.keep_break();
@@ -299,7 +292,7 @@ impl Basic<'_, '_, '_> {
         let Some(close) = memchr(b']', line) else {
             return Err(Anomaly::UnterminatedLiteral);
         };
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         self.cur.copy(close + 1, self.emit);
         self.note(Last::Other, false);
         Ok(())

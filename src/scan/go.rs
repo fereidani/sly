@@ -7,7 +7,7 @@ use crate::{
     bytes::is_blank,
     cursor::{BOM, ByteSet, Cursor, Run, byte_set},
     emit::{Emitter, Gap, Kind},
-    scan::Anomaly,
+    scan::{Anomaly, Scan},
 };
 
 /// Compresses Go source into `emit`.
@@ -60,29 +60,20 @@ enum Blanks {
     Kept,
 }
 
-impl Go<'_, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        for _ in 0..=self.cur.src_len() {
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return Ok(());
-            };
-            let before = self.cur.pos();
-            self.step(b)?;
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
-        }
-        Err(Anomaly::Stalled)
+impl<'a, 'o> Scan<'a, 'o> for Go<'a, '_, 'o> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
     }
 
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         match b {
             b' ' | b'\t' | b'\r' => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur.eat_while(|b| matches!(b, b' ' | b'\t' | b'\r'));
                 self.emit.space();
             }
             b'\n' => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 self.cur.bump(1);
                 self.emit.newline();
                 if self.blanks == Blanks::Keep {
@@ -109,7 +100,9 @@ impl Go<'_, '_, '_> {
         }
         Ok(())
     }
+}
 
+impl Go<'_, '_, '_> {
     const fn code_seen(&mut self) {
         self.header = false;
         self.blanks = Blanks::Drop;
@@ -133,7 +126,7 @@ impl Go<'_, '_, '_> {
     /// reject it.
     fn literal(&mut self, skip: impl FnOnce(&mut Cursor<'_>) -> bool) -> bool {
         self.code_seen();
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(1);
         let closed = skip(&mut self.cur);
@@ -142,7 +135,7 @@ impl Go<'_, '_, '_> {
     }
 
     fn line_comment(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.set(self.cur.line_end(false));
         let text = self.cur.since(start);
@@ -158,7 +151,7 @@ impl Go<'_, '_, '_> {
     }
 
     fn block_comment(&mut self) -> Result<(), Anomaly> {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let start = self.cur.pos();
         self.cur.bump(2);
         if !self.cur.skip_block_comment() {

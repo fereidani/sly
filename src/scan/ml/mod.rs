@@ -11,7 +11,7 @@ use crate::{
     bytes::leading,
     cursor::{Cursor, Run},
     emit::{Emitter, Gap, Kind},
-    scan::Anomaly,
+    scan::{Anomaly, Scan},
 };
 
 /// The language a file is written in.
@@ -84,24 +84,15 @@ struct Ml<'a, 'e, 'o> {
     after_doc: bool,
 }
 
-impl Ml<'_, '_, '_> {
-    fn scan(&mut self) -> Result<(), Anomaly> {
-        for _ in 0..=self.cur.src_len() {
-            let Some(b) = self.cur.peek() else {
-                self.run.flush(&self.cur, self.emit);
-                return Ok(());
-            };
-            let before = self.cur.pos();
-            self.step(b)?;
-            debug_assert!(self.cur.pos() > before, "scanner must advance");
-        }
-        Err(Anomaly::Stalled)
+impl<'a, 'o> Scan<'a, 'o> for Ml<'a, '_, 'o> {
+    fn parts(&mut self) -> (&mut Cursor<'a>, &mut Run, &mut Emitter<'o>) {
+        (&mut self.cur, &mut self.run, self.emit)
     }
 
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         match b {
             b' ' | b'\t' | 0x0C => {
-                self.run.flush(&self.cur, self.emit);
+                self.flush();
                 let start = self.cur.pos();
                 self.cur.eat_while(|b| matches!(b, b' ' | b'\t' | 0x0C));
                 if self.dialect == Dialect::FSharp {
@@ -137,9 +128,11 @@ impl Ml<'_, '_, '_> {
         }
         Ok(())
     }
+}
 
+impl Ml<'_, '_, '_> {
     fn line_break(&mut self, width: usize) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         self.cur.bump(width);
         self.bol = self.cur.pos();
         self.emit.newline();
@@ -220,7 +213,7 @@ impl Ml<'_, '_, '_> {
 
     /// Writes a blank line before the next write.
     fn blank_line(&mut self) {
-        self.run.flush(&self.cur, self.emit);
+        self.flush();
         let text: &[u8] = if self.wrote { b"\n" } else { b"\n\n" };
         self.emit.literal(text);
     }
