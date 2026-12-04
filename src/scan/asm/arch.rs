@@ -8,11 +8,11 @@
 //! no comment character, so only the comments every target agrees on are
 //! removed.
 
-use memchr::{memchr, memchr2, memmem};
+use memchr::{memchr, memmem};
 
 use crate::{
     bytes::leading,
-    cursor::{ByteSet, byte_set, is_word_byte, is_word_start},
+    cursor::{ByteSet, Cursor, byte_set, is_word_byte, is_word_start},
 };
 
 /// The comment syntax a target family adds to the common one.
@@ -413,7 +413,12 @@ impl<'a> Reader<'a> {
         let line_start = i == 0 || self.src.get(i - 1) == Some(&b'\n');
         match rest.first() {
             Some(b'#') if line_start => line_len(rest),
-            Some(b'"') => 1 + quoted_len(rest.get(1..).unwrap_or_default()),
+            Some(b'"') => {
+                let mut string = Cursor::new(rest);
+                string.bump(1);
+                string.skip_quoted(b'"', true, false);
+                string.pos()
+            }
             Some(b'\'') => 2 + usize::from(rest.get(2) == Some(&b'\'')),
             Some(b'/') if rest.get(1) == Some(&b'*') => {
                 memmem::find(rest, b"*/").map_or(rest.len(), |n| n + 2)
@@ -533,25 +538,4 @@ impl Signs {
 /// Length of the line that starts `rest`, without its line break.
 fn line_len(rest: &[u8]) -> usize {
     memchr(b'\n', rest).unwrap_or(rest.len())
-}
-
-/// Length of a string body up to and including its closing quote, or up
-/// to the end of its line.
-fn quoted_len(body: &[u8]) -> usize {
-    let mut i = 0;
-    for _ in 0..=body.len() {
-        let Some(at) = memchr2(b'"', b'\\', body.get(i..).unwrap_or_default())
-        else {
-            return line_len(body);
-        };
-        let at = i + at;
-        if memchr(b'\n', body.get(i..at).unwrap_or_default()).is_some() {
-            return line_len(body);
-        }
-        if body.get(at) == Some(&b'"') {
-            return at + 1;
-        }
-        i = at + 2;
-    }
-    body.len()
 }

@@ -426,9 +426,10 @@ impl<'a> Asm<'a, '_, '_> {
         match self.syntax.dialect {
             Dialect::Gas | Dialect::GasCpp => {
                 if self.syntax.dialect == Dialect::GasCpp {
-                    if let Some(len) = paired_quote(rest) {
-                        self.flush();
-                        self.cur.copy(len, self.emit);
+                    let mut pair = self.cur;
+                    pair.bump(1);
+                    if pair.skip_quoted(b'\'', true, false) {
+                        self.literal_until(pair.pos());
                         self.wrote();
                         return Ok(());
                     }
@@ -504,21 +505,6 @@ fn hash_line_kind(line: &[u8]) -> Kind {
     } else {
         Kind::Plain
     }
-}
-
-/// Length of a quoted run starting at the `'` that begins `rest`, if a
-/// closing quote follows on the same line.
-fn paired_quote(rest: &[u8]) -> Option<usize> {
-    let mut i = 1;
-    for _ in 0..rest.len() {
-        match rest.get(i)? {
-            b'\'' => return Some(i + 1),
-            b'\n' | b'\r' => return None,
-            b'\\' => i += 2,
-            _ => i += 1,
-        }
-    }
-    None
 }
 
 /// True if a `.asm` file uses MASM directives and no NASM ones.

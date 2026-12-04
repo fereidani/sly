@@ -4,7 +4,7 @@
 use super::{Found, Scanner, literal};
 use crate::{
     bytes::{leading, run_len},
-    cursor::{is_word_byte, utf8_width},
+    cursor::{Cursor, is_word_byte, utf8_width},
 };
 
 /// A CSS escape or `url(` at `rest`, after `prev`.
@@ -130,16 +130,12 @@ fn url(rest: &[u8]) -> Found {
     if matches!(first, Some(b'"' | b'\'')) {
         return Found::No;
     }
-    let mut i = 0;
-    for _ in 0..=body.len() {
-        match body.get(i) {
-            None => return Found::Open,
-            Some(b')') => return Found::Len(head + i + 1),
-            Some(b'\\') => i += 2,
-            Some(_) => i += 1,
-        }
+    let mut cur = Cursor::new(body);
+    if cur.skip_quoted(b')', true, true) {
+        Found::Len(head + cur.pos())
+    } else {
+        Found::Open
     }
-    Found::Open
 }
 
 /// The ASCII byte that starts a CSS name piece, spelled plainly or as an

@@ -567,7 +567,7 @@ impl<'a> Script<'a, '_, '_> {
             let closed = if ruby {
                 ruby::skip_interpolated(cur, b'/')?
             } else {
-                skip_pattern(cur, b'/')
+                cur.skip_quoted(b'/', true, true)
             };
             cur.eat_while(|b| b.is_ascii_alphabetic());
             Ok(closed)
@@ -867,24 +867,6 @@ fn is_package_head(before: &[u8]) -> bool {
         && head.strip_suffix(b"package").is_some_and(|rest| {
             !rest.last().is_some_and(|&b| is_word_byte(b) || b == b'$')
         })
-}
-
-/// Skips a regex body whose opening delimiter is consumed. Only a
-/// backslash protects the delimiter: Perl and Ruby find the end before
-/// reading the pattern, so `[/]` does not hide a `/`.
-fn skip_pattern(cur: &mut Cursor<'_>, close: u8) -> bool {
-    for _ in 0..=cur.remaining() {
-        let Some(b) = cur.peek() else {
-            return false;
-        };
-        cur.bump(1);
-        match b {
-            b'\\' => cur.skip_escaped(),
-            b if b == close => return true,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// Ruby magic comments, `# frozen_string_literal: true` and its kin,

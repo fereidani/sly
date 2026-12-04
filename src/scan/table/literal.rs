@@ -404,18 +404,14 @@ fn erlang_sigil(rest: &[u8]) -> Found {
     else {
         return Found::No;
     };
-    let close = closing_bracket(open);
     let verbatim = matches!(rest.get(1..at), Some(b"B" | b"S"));
-    let mut i = 1;
-    for _ in 0..body.len() {
-        match body.get(i) {
-            None => return Found::Open,
-            Some(b'\\') if !verbatim => i += 2,
-            Some(&b) if b == close => return Found::Len(at + i + 1),
-            Some(_) => i += 1,
-        }
+    let mut cur = Cursor::new(body);
+    cur.bump(1);
+    if cur.skip_quoted(closing_bracket(open), !verbatim, true) {
+        Found::Len(at + cur.pos())
+    } else {
+        Found::Open
     }
-    Found::Open
 }
 
 /// Elixir sigils: `~r/.../i`, `~s(...)`, `~S"""..."""`. The first
@@ -525,19 +521,13 @@ fn tilde_regex(rest: &[u8]) -> Found {
     if !rest.starts_with(b"~/") {
         return Found::No;
     }
-    let mut i = 2;
-    for _ in 0..rest.len() {
-        match rest.get(i) {
-            None | Some(b'\n' | b'\r') => return Found::Open,
-            Some(b'\\') => i += 2,
-            Some(b'/') => {
-                let flags = run_len(rest, i + 1, |b| b.is_ascii_alphabetic());
-                return Found::Len(i + 1 + flags);
-            }
-            Some(_) => i += 1,
-        }
+    let mut cur = Cursor::new(rest);
+    cur.bump(2);
+    if !cur.skip_quoted(b'/', true, false) {
+        return Found::Open;
     }
-    Found::Open
+    let end = cur.pos();
+    Found::Len(end + run_len(rest, end, |b| b.is_ascii_alphabetic()))
 }
 
 /// Swift bare regex `/.../`: no space after the opening slash, closed on

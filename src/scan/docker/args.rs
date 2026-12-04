@@ -4,6 +4,7 @@
 
 use crate::{
     bytes::{is_blank, leading, run_len, trim_start},
+    cursor::Cursor,
     scan::Anomaly,
     stack::Stack,
 };
@@ -377,13 +378,12 @@ fn word_end(line: &[u8], at: usize) -> Result<usize, Anomaly> {
             _ if is_blank(b) => return Ok(i),
             b'\\' => i += 2,
             b'\'' | b'"' => {
-                let rest = line.get(i + 1..).unwrap_or_default();
-                let close = if b == b'\'' {
-                    memchr::memchr(b'\'', rest)
-                } else {
-                    closing_double(rest)
-                };
-                i += 2 + close.ok_or(Anomaly::UnterminatedLiteral)?;
+                let mut quoted = Cursor::new(line);
+                quoted.set(i + 1);
+                if !quoted.skip_quoted(b, b == b'"', true) {
+                    return Err(Anomaly::UnterminatedLiteral);
+                }
+                i = quoted.pos();
             }
             b'<' if line.get(i + 1) == Some(&b'<') => {
                 i += 2 + run_len(line, i + 2, is_blank);
@@ -392,19 +392,6 @@ fn word_end(line: &[u8], at: usize) -> Result<usize, Anomaly> {
         }
     }
     Ok(i)
-}
-
-/// Offset of the `"` that closes a double-quoted string in `rest`.
-fn closing_double(rest: &[u8]) -> Option<usize> {
-    let mut i = 0;
-    for _ in 0..rest.len() {
-        match rest.get(i)? {
-            b'"' => return Some(i),
-            b'\\' => i += 2,
-            _ => i += 1,
-        }
-    }
-    None
 }
 
 /// The heredoc that the word `line[at..end]` opens, if any.
