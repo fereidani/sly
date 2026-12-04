@@ -4,7 +4,7 @@
 
 use crate::{
     bytes::{leading, strip_word, trailing},
-    cursor::{Cursor, is_word_byte},
+    cursor::{Cursor, is_word_byte, regex_len},
     stack::Stack,
 };
 
@@ -133,7 +133,8 @@ impl Expr<'_> {
             b'/' if starts_operand(self.prev)
                 || ends_with_keyword(self.rest.get(..i)?) =>
             {
-                i + regex_len(tail)?
+                let end = regex_len(tail)?;
+                i + end + leading(tail.get(end..)?, |c| c.is_ascii_alphabetic())
             }
             _ => i + 1,
         };
@@ -185,27 +186,4 @@ fn quoted_len(rest: &[u8]) -> Option<usize> {
     let mut cur = Cursor::new(rest);
     cur.bump(1);
     cur.skip_quoted(quote, true, false).then(|| cur.pos())
-}
-
-/// Length of the regular expression at the start of `rest`, flags
-/// included. A `/` inside `[...]` does not end it.
-fn regex_len(rest: &[u8]) -> Option<usize> {
-    let mut escaped = false;
-    let mut class = false;
-    for (i, &b) in rest.iter().enumerate().skip(1) {
-        match b {
-            _ if std::mem::take(&mut escaped) => {}
-            b'\\' => escaped = true,
-            b'\n' | b'\r' => return None,
-            b'[' => class = true,
-            b']' => class = false,
-            b'/' if !class => {
-                let flags =
-                    leading(rest.get(i + 1..)?, |c| c.is_ascii_alphabetic());
-                return Some(i + 1 + flags);
-            }
-            _ => {}
-        }
-    }
-    None
 }

@@ -11,7 +11,7 @@ use crate::{
     bytes::{is_blank, leading, run_len, trailing, trim_end},
     cursor::{
         Closing, Cursor, Indent, closing_bracket, heredoc_end, is_word_byte,
-        utf8_width,
+        long_bracket_len, regex_len, utf8_width,
     },
     scan::Anomaly,
     stack::{self, Step},
@@ -207,26 +207,9 @@ fn opens(s: &Str, rest: &[u8], prev: Option<u8>) -> bool {
 /// signs and `[`, through the `]` with as many equals signs and `]` that
 /// closes it. None if no long bracket opens here, else whether it closes.
 pub(super) fn long_bracket(cur: &mut Cursor<'_>) -> Option<bool> {
-    let rest = cur.rest();
-    let level = run_len(rest, 1, |b| b == b'=');
-    if rest.first() != Some(&b'[') || rest.get(level + 1) != Some(&b'[') {
-        return None;
-    }
-    cur.bump(level + 2);
-    for _ in 0..=cur.remaining() {
-        let Some(i) = memchr::memchr(b']', cur.rest()) else {
-            cur.bump(cur.remaining());
-            return Some(false);
-        };
-        cur.bump(i + 1);
-        if leading(cur.rest(), |b| b == b'=') == level
-            && cur.peek_at(level) == Some(b']')
-        {
-            cur.bump(level + 1);
-            return Some(true);
-        }
-    }
-    Some(false)
+    let open = long_bracket_len(cur.rest())?;
+    cur.bump(open);
+    Some(cur.skip_long_bracket(open - 2))
 }
 
 /// Swift `#"..."#`, `##"""..."""##` and `#/.../#`.
@@ -566,19 +549,7 @@ fn regex(rest: &[u8]) -> Found {
     ) {
         return Found::No;
     }
-    let mut class = false;
-    let mut i = 1;
-    for _ in 0..rest.len() {
-        match rest.get(i) {
-            None | Some(b'\n' | b'\r') => return Found::No,
-            Some(b'\\') => i += 2,
-            Some(b'[') => (class, i) = (true, i + 1),
-            Some(b']') => (class, i) = (false, i + 1),
-            Some(b'/') if !class => return Found::Len(i + 1),
-            Some(_) => i += 1,
-        }
-    }
-    Found::No
+    regex_len(rest).map_or(Found::No, Found::Len)
 }
 
 /// C# raw strings and Erlang triple-quoted strings: an opening run of

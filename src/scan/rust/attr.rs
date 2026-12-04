@@ -251,7 +251,7 @@ impl<'a> Lexer<'a> {
         }
         if self.cur.at(b"/*") {
             self.cur.bump(2);
-            return if self.cur.skip_nested_comment() {
+            return if self.cur.skip_nested(b"/*", b"*/") {
                 Tok::Doc
             } else {
                 Tok::Unknown

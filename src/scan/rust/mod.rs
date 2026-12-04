@@ -214,7 +214,7 @@ impl Rust<'_, '_, '_> {
         self.flush();
         let start = self.cur.pos();
         self.cur.bump(2);
-        if !self.cur.skip_nested_comment() {
+        if !self.cur.skip_nested(b"/*", b"*/") {
             return Err(Anomaly::UnterminatedComment);
         }
         let text = self.cur.since(start);
@@ -376,7 +376,9 @@ fn skip_trivia(s: &[u8], i: usize) -> usize {
             }
         } else if cur.at(b"/*") {
             cur.bump(2);
-            if !cur.skip_nested_comment() || is_doc_comment(cur.since(start)) {
+            if !cur.skip_nested(b"/*", b"*/")
+                || is_doc_comment(cur.since(start))
+            {
                 return start;
             }
         } else {

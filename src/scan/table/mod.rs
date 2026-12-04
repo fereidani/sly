@@ -774,7 +774,7 @@ fn skip_comment(
 /// where it ends.
 fn skip_block(cur: &mut Cursor<'_>, block: Block) -> Result<bool, Anomaly> {
     if block.nesting == Nesting::Nested {
-        return Ok(skip_nested(cur, block.open, block.close));
+        return Ok(cur.skip_nested(block.open, block.close));
     }
     let rest = cur.rest();
     let Some(i) = memmem::find(rest, block.close) else {
@@ -791,33 +791,4 @@ fn skip_block(cur: &mut Cursor<'_>, block: Block) -> Result<bool, Anomaly> {
     }
     cur.bump(i + block.close.len());
     Ok(true)
-}
-
-/// Skips a nesting comment whose first `open` is consumed.
-fn skip_nested(cur: &mut Cursor<'_>, open: &[u8], close: &[u8]) -> bool {
-    let (Some(&o), Some(&c)) = (open.first(), close.first()) else {
-        return false;
-    };
-    let mut depth: usize = 1;
-    for _ in 0..=cur.remaining() {
-        let rest = cur.rest();
-        let Some(i) = memchr::memchr2(o, c, rest) else {
-            cur.bump(rest.len());
-            return false;
-        };
-        let at = rest.get(i..).unwrap_or_default();
-        if at.starts_with(close) {
-            depth -= 1;
-            cur.bump(i + close.len());
-            if depth == 0 {
-                return true;
-            }
-        } else if at.starts_with(open) {
-            depth += 1;
-            cur.bump(i + open.len());
-        } else {
-            cur.bump(i + 1);
-        }
-    }
-    false
 }

@@ -7,7 +7,7 @@
 use memchr::{memchr, memchr2, memchr3, memmem};
 
 use crate::{
-    bytes::{is_blank, leading},
+    bytes::{is_blank, leading, run_len},
     emit::{Emitter, Gap, Kind},
 };
 
@@ -253,28 +253,52 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// Skips a nesting block comment body after the first `/*`.
-    pub fn skip_nested_comment(&mut self) -> bool {
+    /// Skips the body of a long bracket whose opener, with `level` equals
+    /// signs, is consumed, through the `]`, `level` equals signs and `]`
+    /// that close it. Returns whether they were found.
+    pub fn skip_long_bracket(&mut self, level: usize) -> bool {
+        for _ in 0..=self.remaining() {
+            let Some(i) = memchr(b']', self.rest()) else {
+                self.bump(self.remaining());
+                return false;
+            };
+            self.bump(i + 1);
+            if leading(self.rest(), |b| b == b'=') == level
+                && self.peek_at(level) == Some(b']')
+            {
+                self.bump(level + 1);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Skips the body of a nesting comment after its first `open`, through
+    /// the `close` that balances it. Returns whether that `close` was
+    /// found.
+    pub fn skip_nested(&mut self, open: &[u8], close: &[u8]) -> bool {
+        let (Some(&o), Some(&c)) = (open.first(), close.first()) else {
+            return false;
+        };
         let mut depth: usize = 1;
         for _ in 0..=self.remaining() {
             let rest = self.rest();
-            let Some(i) = memchr2(b'/', b'*', rest) else {
+            let Some(i) = memchr2(o, c, rest) else {
                 self.bump(rest.len());
                 return false;
             };
-            match (rest.get(i), rest.get(i + 1)) {
-                (Some(b'/'), Some(b'*')) => {
-                    depth += 1;
-                    self.bump(i + 2);
+            let at = rest.get(i..).unwrap_or_default();
+            if at.starts_with(close) {
+                depth -= 1;
+                self.bump(i + close.len());
+                if depth == 0 {
+                    return true;
                 }
-                (Some(b'*'), Some(b'/')) => {
-                    depth -= 1;
-                    self.bump(i + 2);
-                    if depth == 0 {
-                        return true;
-                    }
-                }
-                _ => self.bump(i + 1),
+            } else if at.starts_with(open) {
+                depth += 1;
+                self.bump(i + open.len());
+            } else {
+                self.bump(i + 1);
             }
         }
         false
@@ -326,6 +350,40 @@ pub const fn closing_bracket(open: u8) -> u8 {
         b'<' => b'>',
         other => other,
     }
+}
+
+/// Length of the regular expression literal at the start of `rest`, from
+/// its opening `/` through the closing one, flags excluded. A `/` inside a
+/// class such as `[/]` does not close it, and a line break, escaped or
+/// not, ends it unclosed, as in JavaScript.
+pub fn regex_len(rest: &[u8]) -> Option<usize> {
+    let mut class = false;
+    let mut i = 1;
+    for _ in 0..rest.len() {
+        match rest.get(i)? {
+            b'\n' | b'\r' => return None,
+            b'\\' => {
+                if matches!(rest.get(i + 1), None | Some(b'\n' | b'\r')) {
+                    return None;
+                }
+                i += 2;
+            }
+            b'[' => (class, i) = (true, i + 1),
+            b']' => (class, i) = (false, i + 1),
+            b'/' if !class => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Length of the long bracket opener at the start of `text`: `[`, a run of
+/// `=` and `[`, as Lua strings and comments and CMake bracket arguments
+/// open.
+pub fn long_bracket_len(text: &[u8]) -> Option<usize> {
+    let level = run_len(text, 1, |b| b == b'=');
+    (text.first() == Some(&b'[') && text.get(1 + level) == Some(&b'['))
+        .then_some(level + 2)
 }
 
 /// Which indentation a heredoc's closing line may have.

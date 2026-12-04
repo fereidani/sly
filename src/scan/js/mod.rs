@@ -15,7 +15,7 @@ use memchr::memchr3;
 
 use crate::{
     bytes::{leading, trim_start},
-    cursor::{Cursor, Run, is_ident_byte, is_word_start},
+    cursor::{Cursor, Run, is_ident_byte, is_word_start, regex_len},
     emit::{Emitter, Gap, Kind},
     scan::{Anomaly, Lexer},
     stack::Stack,
@@ -404,28 +404,7 @@ impl Js<'_, '_, '_> {
     /// a division.
     fn regex(&mut self) -> bool {
         let rest = self.cur.rest();
-        let mut class = false;
-        let mut i = 1;
-        let mut end = None;
-        for _ in 0..rest.len() {
-            match rest.get(i) {
-                None | Some(b'\n' | b'\r') => return false,
-                Some(b'\\') => {
-                    if matches!(rest.get(i + 1), None | Some(b'\n' | b'\r')) {
-                        return false;
-                    }
-                    i += 2;
-                }
-                Some(b'[') => (class, i) = (true, i + 1),
-                Some(b']') => (class, i) = (false, i + 1),
-                Some(b'/') if !class => {
-                    end = Some(i + 1);
-                    break;
-                }
-                Some(_) => i += 1,
-            }
-        }
-        let Some(end) = end else {
+        let Some(end) = regex_len(rest) else {
             return false;
         };
         let flags = leading(rest.get(end..).unwrap_or_default(), is_ident_byte);

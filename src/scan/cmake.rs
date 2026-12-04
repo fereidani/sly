@@ -5,8 +5,8 @@
 //! break only separates arguments, so the arguments come out on one line.
 
 use crate::{
-    bytes::{leading, run_len},
-    cursor::Cursor,
+    bytes::run_len,
+    cursor::{Cursor, long_bracket_len},
     emit::{Emitter, Gap, Kind},
     scan::Anomaly,
 };
@@ -172,7 +172,7 @@ impl CMake<'_, '_, '_> {
         for _ in 0..=probe.remaining() {
             probe.eat_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
             let line_comment = probe.at(b"#")
-                && probe.rest().get(1..).and_then(bracket_open).is_none();
+                && probe.rest().get(1..).and_then(long_bracket_len).is_none();
             if !line_comment {
                 break;
             }
@@ -200,10 +200,10 @@ impl CMake<'_, '_, '_> {
     fn argument(&mut self) -> Result<(), Anomaly> {
         let start = self.cur.pos();
         let rest = self.cur.rest();
-        if let Some(open) = bracket_open(rest) {
+        if let Some(open) = long_bracket_len(rest) {
             self.need_args()?;
             self.cur.bump(open);
-            if !self.skip_bracket(open - 2) {
+            if !self.cur.skip_long_bracket(open - 2) {
                 return Err(Anomaly::UnterminatedLiteral);
             }
             self.literal(start);
@@ -230,9 +230,9 @@ impl CMake<'_, '_, '_> {
     fn comment(&mut self) -> Result<(), Anomaly> {
         let start = self.cur.pos();
         let rest = self.cur.rest();
-        if let Some(open) = rest.get(1..).and_then(bracket_open) {
+        if let Some(open) = rest.get(1..).and_then(long_bracket_len) {
             self.cur.bump(1 + open);
-            if !self.skip_bracket(open - 2) {
+            if !self.cur.skip_long_bracket(open - 2) {
                 return Err(Anomaly::UnterminatedComment);
             }
             if self.depth == 0 {
@@ -276,35 +276,6 @@ impl CMake<'_, '_, '_> {
         self.emit.comment(text, kind, Gap::Nothing);
         Ok(())
     }
-
-    /// Skips the body of a bracket argument or comment opened with `eq`
-    /// equals signs, up to and including its closer.
-    fn skip_bracket(&mut self, eq: usize) -> bool {
-        for _ in 0..=self.cur.remaining() {
-            let rest = self.cur.rest();
-            let Some(i) = memchr::memchr(b']', rest) else {
-                self.cur.bump(rest.len());
-                return false;
-            };
-            let after = rest.get(i + 1..).unwrap_or_default();
-            let run = leading(after, |b| b == b'=');
-            if run == eq && after.get(run) == Some(&b']') {
-                self.cur.bump(i + run + 2);
-                return true;
-            }
-            // The lexer takes the whole `]=*` run, so a closer can only
-            // start at the next `]`.
-            self.cur.bump(i + 1 + run);
-        }
-        false
-    }
-}
-
-/// Length of a bracket opener `[`, `=`s, `[` at the start of `text`.
-fn bracket_open(text: &[u8]) -> Option<usize> {
-    let eq = run_len(text, 1, |b| b == b'=');
-    (text.first() == Some(&b'[') && text.get(1 + eq) == Some(&b'['))
-        .then_some(eq + 2)
 }
 
 /// True if `text`, `len` bytes of it, is a command name.

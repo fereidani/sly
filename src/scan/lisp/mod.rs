@@ -444,28 +444,11 @@ impl Lisp<'_, '_, '_> {
     fn block_comment(&mut self) -> Result<(), Anomaly> {
         let start = self.cur.pos();
         self.cur.bump(2);
-        let mut depth = 1usize;
-        for _ in 0..=self.cur.remaining() {
-            let rest = self.cur.rest();
-            let Some(i) = memchr::memchr2(b'#', b'|', rest) else {
-                return Err(Anomaly::UnterminatedComment);
-            };
-            let pair = rest.get(i..i + 2);
-            if pair == Some(b"#|") {
-                depth += 1;
-                self.cur.bump(i + 2);
-            } else if pair == Some(b"|#") {
-                depth -= 1;
-                self.cur.bump(i + 2);
-                if depth == 0 {
-                    let text = self.cur.since(start);
-                    self.comment(text, Kind::Plain, false);
-                    return Ok(());
-                }
-            } else {
-                self.cur.bump(i + 1);
-            }
+        if !self.cur.skip_nested(b"#|", b"|#") {
+            return Err(Anomaly::UnterminatedComment);
         }
-        Err(Anomaly::UnterminatedComment)
+        let text = self.cur.since(start);
+        self.comment(text, Kind::Plain, false);
+        Ok(())
     }
 }
