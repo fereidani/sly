@@ -13,7 +13,7 @@
 
 use memchr::memmem;
 
-use super::{Ml, comment_kind, ident_len, is_ident_byte};
+use super::{Ml, comment_kind, ident_len, is_ident_continue};
 use crate::{
     bytes::{is_blank, leading, trailing, trim_start},
     cursor::Cursor,
@@ -138,7 +138,7 @@ impl Ml<'_, '_, '_> {
             return Ok(false);
         };
         let prev = self.cur.prev();
-        if self.code_end == start && prev.is_some_and(is_ident_byte) {
+        if self.code_end == start && prev.is_some_and(is_ident_continue) {
             if prev.is_some_and(|b| b >= 0x80) {
                 // Only Unicode tables tell whether the character before
                 // is a letter that the quote joins.
@@ -428,7 +428,7 @@ fn skip_hole(
         let Some(&b) = rest.first() else {
             return Err(Anomaly::UnterminatedLiteral);
         };
-        let glued = cur.prev().is_some_and(is_ident_byte);
+        let glued = cur.prev().is_some_and(is_ident_continue);
         match b {
             b'{' => {
                 nested += 1;
@@ -488,26 +488,16 @@ fn skip_comment(cur: &mut Cursor<'_>) -> Result<(), Anomaly> {
                     return Ok(());
                 }
             }
-            b'"' | b'@' => {
-                let style = if rest.starts_with(b"\"\"\"") {
-                    Style::Triple
-                } else if b == b'@' && rest.get(1) == Some(&b'"') {
-                    Style::Verbatim
-                } else if b == b'"' {
-                    Style::Plain
-                } else {
-                    cur.bump(1);
-                    continue;
-                };
-                cur.bump(match style {
-                    Style::Plain => 1,
-                    Style::Verbatim => 2,
-                    Style::Triple => 3,
-                });
-                if skip_string(cur, style, 0, 0).is_err() {
-                    return Err(Anomaly::UnterminatedComment);
+            // A comment knows only `"`, `@"` and `"""` strings, so `@$"` is
+            // read from its quote as a plain one.
+            b'"' | b'@' => match string_open(rest) {
+                Some((style, 0, open)) => {
+                    cur.bump(open);
+                    skip_string(cur, style, 0, 0)
+                        .map_err(|_| Anomaly::UnterminatedComment)?;
                 }
-            }
+                _ => cur.bump(1),
+            },
             b'\'' => cur.bump(char_len(rest, true).unwrap_or(1)),
             _ => cur.bump(1),
         }

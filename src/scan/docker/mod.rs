@@ -8,7 +8,7 @@
 
 mod args;
 
-use args::{Heredocs, shape};
+use args::{Heredocs, keyword, shape};
 
 use crate::{
     bytes::{is_blank, leading, trailing, trim_end, trim_start},
@@ -44,14 +44,9 @@ pub fn run(src: &[u8], emit: &mut Emitter<'_>) -> Result<(), Anomaly> {
 /// One physical line of an instruction.
 #[derive(Clone, Copy, Debug)]
 enum Piece {
-    /// Text the parser joins into the instruction: `src[start..end]` is
-    /// `line[at..]`, and `marker` says an escape character continued it.
-    Text {
-        start: usize,
-        end: usize,
-        at: usize,
-        marker: bool,
-    },
+    /// Text the parser joins into the instruction, `line[at..at + len]`;
+    /// `marker` says an escape character continued it.
+    Text { at: usize, len: usize, marker: bool },
     /// A comment or blank line inside the instruction, which the parser
     /// skips.
     Dropped,
@@ -98,7 +93,7 @@ impl Docker<'_, '_, '_> {
     /// shebang does the parser apply them; BuildKit still finds `syntax`
     /// after one.
     fn header(&mut self) -> Result<(), Anomaly> {
-        let src = self.cur.slice(0, self.cur.src_len());
+        let src = self.cur.src();
         let shebang = self.cur.at(b"#!");
         if shebang {
             let (text, next) = line_of(src, self.cur.pos());
@@ -148,9 +143,8 @@ impl Docker<'_, '_, '_> {
 
     /// One line outside any instruction.
     fn step(&mut self) -> Result<(), Anomaly> {
-        let src = self.cur.slice(0, self.cur.src_len());
         let start = self.cur.pos();
-        let (text, next) = line_of(src, start);
+        let (text, next) = line_of(self.cur.src(), start);
         let body = lead_trimmed(text)?;
         let first = start + text.len() - body.len();
         if body.is_empty() {
@@ -191,7 +185,7 @@ impl Docker<'_, '_, '_> {
     /// Finds the end of the comment group at `start` and whether its
     /// comments after the last empty `#` describe an `ARG` or `FROM`.
     fn classify_group(&mut self, start: usize) -> Result<(), Anomaly> {
-        let src = self.cur.slice(0, self.cur.src_len());
+        let src = self.cur.src();
         let (mut at, mut from) = (start, start);
         for _ in 0..=src.len() {
             let (text, next) = line_of(src, at);
@@ -205,9 +199,7 @@ impl Docker<'_, '_, '_> {
             at = next;
         }
         let (text, _) = line_of(src, at);
-        let word = lead_trimmed(text)?;
-        let len = word.iter().position(|&b| is_space(b)).unwrap_or(word.len());
-        let word = word.get(..len).unwrap_or_default();
+        let word = keyword(lead_trimmed(text)?, 0);
         let documented = word.eq_ignore_ascii_case(b"arg")
             || word.eq_ignore_ascii_case(b"from");
         self.group_end = at.max(start + 1);
@@ -223,10 +215,10 @@ impl Docker<'_, '_, '_> {
         end: usize,
         next: usize,
     ) -> Result<(), Anomaly> {
-        let src = self.cur.slice(0, self.cur.src_len());
+        let src = self.cur.src();
         self.pieces.clear();
         self.line.clear();
-        let mut marker = self.push_text(src, first, end);
+        let mut marker = self.push_text(first, end);
         let mut at = next;
         for _ in 0..=src.len() {
             if !marker || at >= src.len() {
@@ -237,20 +229,18 @@ impl Docker<'_, '_, '_> {
             if body.is_empty() || body.starts_with(b"#") {
                 self.pieces.push(Piece::Dropped);
             } else {
-                marker = self.push_text(src, at, at + text.len());
+                marker = self.push_text(at, at + text.len());
             }
             at = after;
         }
-        let shape = shape(
+        let sets_shell = shape(
             &self.line,
             self.escape,
             self.plain_shell,
             &mut self.loose,
             &mut self.docs,
         )?;
-        if shape.sets_shell {
-            self.plain_shell = false;
-        }
+        self.plain_shell &= !sets_shell;
         self.write_pieces();
         let ends_text = matches!(
             self.pieces.last(),
@@ -260,23 +250,21 @@ impl Docker<'_, '_, '_> {
         if ends_text && src.get(at.wrapping_sub(1)) == Some(&b'\n') {
             self.emit.newline();
         }
-        self.bodies(src)
+        self.bodies()
     }
 
-    /// Adds `src[start..end]` to the joined line, without a continuation
-    /// marker, and returns whether there was one.
-    fn push_text(&mut self, src: &[u8], start: usize, end: usize) -> bool {
-        let text = src.get(start..end).unwrap_or_default();
+    /// Adds the source in `start..end` to the joined line, without a
+    /// continuation marker, and returns whether there was one.
+    fn push_text(&mut self, start: usize, end: usize) -> bool {
+        let text = self.cur.slice(start, end);
         let cut = marker_at(text, self.escape);
-        let end = cut.map_or(end, |cut| start + cut);
+        let text = cut.and_then(|cut| text.get(..cut)).unwrap_or(text);
         self.pieces.push(Piece::Text {
-            start,
-            end,
             at: self.line.len(),
+            len: text.len(),
             marker: cut.is_some(),
         });
-        self.line
-            .extend_from_slice(src.get(start..end).unwrap_or_default());
+        self.line.extend_from_slice(text);
         cut.is_some()
     }
 
@@ -286,13 +274,8 @@ impl Docker<'_, '_, '_> {
         let keep_to = self.line.len() - trailing(&self.line, is_space);
         for i in 0..self.pieces.len() {
             match self.pieces.get(i).copied() {
-                Some(Piece::Text {
-                    start,
-                    end,
-                    at,
-                    marker,
-                }) => {
-                    self.write_text(at, at + (end - start), keep_to);
+                Some(Piece::Text { at, len, marker }) => {
+                    self.write_text(at, at + len, keep_to);
                     if marker {
                         self.emit.splice_as(&[self.escape]);
                     }
@@ -305,28 +288,16 @@ impl Docker<'_, '_, '_> {
 
     /// Writes `line[from..to]`, stopping at `keep_to`.
     fn write_text(&mut self, from: usize, to: usize, keep_to: usize) {
-        let stop = to.min(keep_to);
+        let flags = self.loose.get(from..to.min(keep_to)).unwrap_or_default();
         let mut i = from;
-        for _ in 0..=to - from {
-            if i >= stop {
-                return;
-            }
-            let loose = self.is_loose(i);
-            let mut j = i;
-            for _ in i..stop {
-                if self.is_loose(j) != loose {
-                    break;
-                }
-                j += 1;
-            }
-            if loose {
+        for run in flags.chunk_by(|a, b| a == b) {
+            let j = i + run.len();
+            if run.first() != Some(&true) {
+                self.emit.literal(self.line.get(i..j).unwrap_or_default());
+            } else if i != from || from == 0 || !self.is_loose(from - 1) {
                 // A run that goes on from the line before shrank there,
                 // before the continuation marker.
-                if i != from || from == 0 || !self.is_loose(from - 1) {
-                    self.emit.space();
-                }
-            } else {
-                self.emit.literal(self.line.get(i..j).unwrap_or_default());
+                self.emit.space();
             }
             i = j;
         }
@@ -338,24 +309,24 @@ impl Docker<'_, '_, '_> {
 
     /// Copies the heredoc bodies after an instruction, each up to its
     /// terminator line.
-    fn bodies(&mut self, src: &[u8]) -> Result<(), Anomaly> {
-        for doc in self.docs.drain() {
+    fn bodies(&mut self) -> Result<(), Anomaly> {
+        let mut docs = std::mem::take(&mut self.docs);
+        for doc in docs.drain() {
             let name = self.line.get(doc.start..doc.end).unwrap_or_default();
             let start = self.cur.pos();
-            let (end, next) = terminator(src, start, name, doc.chomp)
-                .ok_or(Anomaly::UnterminatedLiteral)?;
-            self.emit.literal(src.get(start..end).unwrap_or_default());
-            let broke = src.get(next.wrapping_sub(1)) == Some(&b'\n');
-            self.cur.set(next);
-            if broke {
-                self.emit.newline();
-            }
+            let (end, next) =
+                terminator(self.cur.src(), start, name, doc.chomp)
+                    .ok_or(Anomaly::UnterminatedLiteral)?;
+            self.emit.literal(self.cur.slice(start, end));
+            self.end_line(next);
         }
         Ok(())
     }
 }
 
-/// True for the whitespace Go's `unicode.IsSpace` accepts in ASCII.
+/// True for the ASCII whitespace Go's `unicode.IsSpace` accepts, which
+/// the parser trims. Its word split takes the same bytes but `\n`, which
+/// no line holds once lines are split.
 const fn is_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r')
 }

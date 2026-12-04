@@ -143,7 +143,7 @@ impl Js<'_, '_, '_> {
         keyword_before_name(before).is_some_and(|keyword| {
             [b"let".as_slice(), b"const", b"var", b"using"]
                 .iter()
-                .any(|&k| ends_with_word(keyword, k))
+                .any(|&k| ends_with_keyword(keyword, k))
         })
     }
 
@@ -160,7 +160,7 @@ impl Js<'_, '_, '_> {
             before
         };
         keyword_before_name(before)
-            .is_some_and(|keyword| ends_with_word(keyword, b"type"))
+            .is_some_and(|keyword| ends_with_keyword(keyword, b"type"))
     }
 }
 
@@ -178,7 +178,7 @@ fn keyword_before_name(s: &[u8]) -> Option<&[u8]> {
 
 /// True if `s` ends with `word` and no identifier byte or `.` comes
 /// right before it.
-fn ends_with_word(s: &[u8], word: &[u8]) -> bool {
+fn ends_with_keyword(s: &[u8], word: &[u8]) -> bool {
     s.strip_suffix(word).is_some_and(|rest| {
         !rest.last().is_some_and(|&b| is_ident_byte(b) || b == b'.')
     })

@@ -2,7 +2,7 @@
 //! line comment also ends at `?>`, `#[` starts an attribute, heredocs end
 //! at their label, and `"{$a["k"]}"` nests quotes inside a string.
 
-use memchr::{memchr2, memchr3, memmem};
+use memchr::{memchr2, memchr3_iter, memmem};
 
 use crate::{
     bytes::{is_blank, leading},
@@ -326,19 +326,11 @@ fn heredoc_head(rest: &[u8]) -> Option<(&[u8], usize, bool)> {
 
 /// Skips a `//` or `#` comment, which ends at a line break or at `?>`.
 fn skip_line_comment(cur: &mut Cursor<'_>) {
-    for _ in 0..=cur.remaining() {
-        let rest = cur.rest();
-        let Some(i) = memchr3(b'\n', b'\r', b'?', rest) else {
-            cur.bump(rest.len());
-            return;
-        };
-        if rest.get(i) == Some(&b'?') && rest.get(i + 1) != Some(&b'>') {
-            cur.bump(i + 1);
-            continue;
-        }
-        cur.bump(i);
-        return;
-    }
+    let rest = cur.rest();
+    let end = memchr3_iter(b'\n', b'\r', b'?', rest).find(|&i| {
+        rest.get(i) != Some(&b'?') || rest.get(i + 1) == Some(&b'>')
+    });
+    cur.bump(end.unwrap_or(rest.len()));
 }
 
 #[derive(Clone, Copy, Debug)]

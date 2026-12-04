@@ -193,7 +193,8 @@ impl Ml<'_, '_, '_> {
             // scanner decides about a quote after one.
             let continues = self.cur.peek() == Some(b'\'')
                 && self.cur.prev().is_some_and(|b| {
-                    is_ident_byte(b) && (dialect == Dialect::OCaml || b < 0x80)
+                    is_ident_continue(b)
+                        && (dialect == Dialect::OCaml || b < 0x80)
                 });
             if !continues {
                 break;
@@ -311,7 +312,7 @@ const fn is_special(dialect: Dialect, b: u8) -> bool {
 
 /// True for bytes that may continue an identifier: ASCII letters, digits,
 /// `_`, `'` and the bytes of any UTF-8 character.
-const fn is_ident_byte(b: u8) -> bool {
+const fn is_ident_continue(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'\'') || b >= 0x80
 }
 
@@ -323,7 +324,7 @@ const fn is_ident_start(b: u8) -> bool {
 /// Length of the identifier at the start of `bytes`, or 0.
 fn ident_len(bytes: &[u8]) -> usize {
     match bytes.first() {
-        Some(&b) if is_ident_start(b) => leading(bytes, is_ident_byte),
+        Some(&b) if is_ident_start(b) => leading(bytes, is_ident_continue),
         _ => 0,
     }
 }

@@ -322,9 +322,7 @@ pub fn run(
         line_code: false,
         gap: false,
     };
-    if !scanner.cur.at(b"#![") {
-        scanner.cur.shebang(scanner.emit, Kind::Directive);
-    }
+    scanner.cur.shebang(scanner.emit, Kind::Directive);
     scanner.scan()
 }
 

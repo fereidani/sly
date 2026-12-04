@@ -103,7 +103,6 @@ impl Expr<'_> {
     /// One step in code; returns the next offset.
     fn code(&mut self, i: usize, b: u8) -> Option<usize> {
         let tail = self.rest.get(i..)?;
-        let comment = tail.starts_with(b"//") || tail.starts_with(b"/*");
         let next = match b {
             b'{' => {
                 self.open.push(b'{').ok()?;
@@ -123,12 +122,15 @@ impl Expr<'_> {
                 self.prev = if starts_operand(self.prev) { b } else { b')' };
                 return Some(i + 2);
             }
+            // A comment leaves the byte before it in place.
             b'/' if tail.starts_with(b"//") => {
-                let end = tail.iter().position(|&c| c == b'\n' || c == b'\r');
-                i + end.unwrap_or(tail.len())
+                let end = memchr::memchr2(b'\n', b'\r', tail);
+                return Some(i + end.unwrap_or(tail.len()));
             }
             b'/' if tail.starts_with(b"/*") => {
-                i + 4 + memchr::memmem::find(tail.get(2..)?, b"*/")?
+                return Some(
+                    i + 4 + memchr::memmem::find(tail.get(2..)?, b"*/")?,
+                );
             }
             b'/' if starts_operand(self.prev)
                 || ends_with_keyword(self.rest.get(..i)?) =>
@@ -138,7 +140,7 @@ impl Expr<'_> {
             }
             _ => i + 1,
         };
-        if !b.is_ascii_whitespace() && !comment {
+        if !b.is_ascii_whitespace() {
             self.prev = b;
         }
         Some(next)

@@ -507,11 +507,16 @@ impl Scanner<'_, '_, '_, '_> {
             Dialect::Html if name == b"script" => {
                 script_end_at(rest, &mut self.m.escape)
             }
-            Dialect::Svelte if !code => end_tag_at(rest, name, Dialect::Svelte),
-            Dialect::Vue if !code && self.m.templates > 0 => {
-                end_tag_at(rest, name, Dialect::Vue)
+            // Script and style bodies, and the top-level blocks of a Vue
+            // file, hold no template expressions.
+            dialect => {
+                let exprs = if code || top_block {
+                    Dialect::Html
+                } else {
+                    dialect
+                };
+                end_tag_at(rest, name, exprs)
             }
-            _ => end_tag_at(rest, name, Dialect::Html),
         };
         // A body still open at the end runs to the end of the document,
         // as browsers read it, so it is copied as is.

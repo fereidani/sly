@@ -1,7 +1,7 @@
 //! Pure analysis of makefile lines: where a logical line ends, where its
 //! comment starts under each make, and which words open a `define`.
 
-use memchr::memchr;
+use memchr::memchr_iter;
 
 use crate::bytes::{is_blank, run_len, trailing};
 
@@ -21,31 +21,20 @@ impl<'a> Logical<'a> {
     /// when it ends in an odd number of backslashes, as both GNU and BSD
     /// make read it.
     pub fn at(src: &'a [u8], start: usize) -> Self {
-        let mut end = start;
-        for _ in 0..=src.len() {
-            let rest = src.get(end..).unwrap_or_default();
-            let Some(nl) = memchr(b'\n', rest).map(|i| end + i) else {
-                return Self {
-                    text: src.get(start..).unwrap_or_default(),
-                    newline: false,
-                    next: src.len(),
-                };
-            };
-            let physical = src.get(start..nl).unwrap_or_default();
-            if trailing(physical, |b| b == b'\\') % 2 == 0 {
-                return Self {
-                    text: physical,
-                    newline: true,
-                    next: nl + 1,
-                };
-            }
-            end = nl + 1;
-        }
-        Self {
-            text: src.get(start..).unwrap_or_default(),
-            newline: false,
-            next: src.len(),
-        }
+        let rest = src.get(start..).unwrap_or_default();
+        let end = memchr_iter(b'\n', rest).find(|&nl| !escaped(rest, nl));
+        end.map_or(
+            Self {
+                text: rest,
+                newline: false,
+                next: src.len(),
+            },
+            |nl| Self {
+                text: rest.get(..nl).unwrap_or_default(),
+                newline: true,
+                next: start + nl + 1,
+            },
+        )
     }
 }
 
@@ -65,7 +54,7 @@ pub enum Comment {
 /// make 4.3 and later skip `#` inside `$(...)`, `${...}` and after `$`;
 /// BSD make keeps `[#` as text.
 pub fn comment(text: &[u8]) -> Comment {
-    let Some(old) = first_unescaped(text, 0) else {
+    let Some(old) = memchr_iter(b'#', text).find(|&i| !escaped(text, i)) else {
         return Comment::None;
     };
     // GNU make halves the backslashes before a comment and BSD make
@@ -79,19 +68,10 @@ pub fn comment(text: &[u8]) -> Comment {
     Comment::At(old)
 }
 
-/// The first `#` at or after `from` with an even run of backslashes
-/// before it.
-fn first_unescaped(text: &[u8], from: usize) -> Option<usize> {
-    let mut at = from;
-    for _ in 0..=text.len() {
-        let i = at + memchr(b'#', text.get(at..)?)?;
-        let head = text.get(..i).unwrap_or_default();
-        if trailing(head, |b| b == b'\\') % 2 == 0 {
-            return Some(i);
-        }
-        at = i + 1;
-    }
-    None
+/// True if an odd run of backslashes comes right before `text[i]`, which
+/// escapes it.
+fn escaped(text: &[u8], i: usize) -> bool {
+    trailing(text.get(..i).unwrap_or_default(), |b| b == b'\\') % 2 == 1
 }
 
 /// The comment as GNU make 4.3 and later find it: a `$` and the byte
@@ -109,11 +89,8 @@ fn skipping_references(text: &[u8]) -> Option<usize> {
             }
             continue;
         }
-        if b == b'#' {
-            let head = text.get(..i).unwrap_or_default();
-            if trailing(head, |b| b == b'\\') % 2 == 0 {
-                return Some(i);
-            }
+        if b == b'#' && !escaped(text, i) {
+            return Some(i);
         }
         i += 1;
     }

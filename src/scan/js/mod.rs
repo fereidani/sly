@@ -11,7 +11,7 @@
 mod jsx;
 mod types;
 
-use memchr::memchr3;
+use memchr::{memchr3, memchr3_iter};
 
 use crate::{
     bytes::{leading, trim_start},
@@ -305,7 +305,7 @@ impl Js<'_, '_, '_> {
             b'.' if next.is_some_and(|d| d.is_ascii_digit()) => self.number(),
             b'#' if next.is_some_and(is_ident_byte) => {
                 self.run.eat(&mut self.cur, 1);
-                self.eat_ident(b'$');
+                self.eat_ident(b'\\');
                 self.prev = Prev::Operand;
             }
             b'\\' if next == Some(b'u') => self.word(),
@@ -339,27 +339,17 @@ impl Js<'_, '_, '_> {
     /// Offset of the next line terminator: LF, CR, U+2028 or U+2029.
     fn line_end(&self) -> usize {
         let rest = self.cur.rest();
-        let mut from = 0;
-        for _ in 0..=rest.len() {
-            let hay = rest.get(from..).unwrap_or_default();
-            let Some(i) = memchr3(b'\n', b'\r', 0xE2, hay) else {
-                break;
-            };
-            let at = from + i;
-            if rest.get(at) != Some(&0xE2)
+        let end = memchr3_iter(b'\n', b'\r', 0xE2, rest).find(|&at| {
+            rest.get(at) != Some(&0xE2)
                 || line_separator(rest.get(at..).unwrap_or_default())
-            {
-                return self.cur.pos() + at;
-            }
-            from = at + 1;
-        }
-        self.cur.pos() + rest.len()
+        });
+        self.cur.pos() + end.unwrap_or(rest.len())
     }
 
     /// An HTML-like comment, which only a script has. A file that may be
     /// a module reads it as code instead, so it is not compressed.
     fn html_comment(&mut self) -> Result<(), Anomaly> {
-        if could_be_module(self.cur.slice(0, self.cur.src_len())) {
+        if could_be_module(self.cur.src()) {
             return Err(Anomaly::AmbiguousComment);
         }
         self.line_comment();

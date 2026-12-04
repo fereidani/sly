@@ -32,6 +32,11 @@ impl<'a> Cursor<'a> {
         self.pos
     }
 
+    /// The whole source.
+    pub const fn src(&self) -> &'a [u8] {
+        self.src
+    }
+
     /// Length of the whole source.
     pub const fn src_len(&self) -> usize {
         self.src.len()

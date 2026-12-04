@@ -2,6 +2,7 @@
 //! continued lines are joined: which runs of blanks only separate words,
 //! and which heredocs follow it.
 
+use super::is_space;
 use crate::{
     bytes::{is_blank, leading, run_len, trim_start},
     cursor::Cursor,
@@ -44,18 +45,11 @@ enum Quote {
     Double,
 }
 
-/// Facts about one instruction.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Shape {
-    /// The instruction is `SHELL`, which changes how later shell text
-    /// reads.
-    pub sets_shell: bool,
-}
-
 /// Marks in `loose` the blanks of `line` that only separate words, so
 /// any run of them may shrink to one space, and finds the heredocs the
 /// line opens. `escape` is the parser's escape character, and
-/// `plain_shell` says that shell text goes to a POSIX shell.
+/// `plain_shell` says that shell text goes to a POSIX shell. Returns true
+/// for `SHELL`, which changes how later shell text reads.
 ///
 /// # Errors
 ///
@@ -67,7 +61,7 @@ pub fn shape(
     plain_shell: bool,
     loose: &mut Vec<bool>,
     docs: &mut Heredocs,
-) -> Result<Shape, Anomaly> {
+) -> Result<bool, Anomaly> {
     loose.clear();
     loose.resize(line.len(), false);
     *docs = Heredocs::default();
@@ -80,7 +74,7 @@ pub fn shape(
         if memchr::memmem::find(line, b"<<").is_some() {
             Err(Anomaly::AmbiguousLiteral)
         } else {
-            Ok(Shape::default())
+            Ok(false)
         }
     };
     if word.eq_ignore_ascii_case(b"onbuild") {
@@ -127,18 +121,11 @@ pub fn shape(
     {
         heredocs(line, docs)?;
     }
-    Ok(Shape {
-        sets_shell: is(&[b"shell"]),
-    })
-}
-
-/// True for the bytes the parser's whitespace split takes.
-const fn is_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | 0x0B | 0x0C | b'\r')
+    Ok(is(&[b"shell"]))
 }
 
 /// The word at `at`, up to whitespace.
-fn keyword(line: &[u8], at: usize) -> &[u8] {
+pub fn keyword(line: &[u8], at: usize) -> &[u8] {
     let rest = line.get(at..).unwrap_or_default();
     let len = rest.iter().position(|&b| is_space(b)).unwrap_or(rest.len());
     rest.get(..len).unwrap_or_default()
@@ -287,7 +274,7 @@ fn opens_nested_out(line: &[u8], i: usize, from: usize) -> bool {
 }
 
 /// True if `text` is a JSON array of strings, as Go's decoder reads it.
-pub fn is_json_array(text: &[u8]) -> bool {
+fn is_json_array(text: &[u8]) -> bool {
     let mut pos = json_space(text, 0);
     if text.get(pos) != Some(&b'[') {
         return false;

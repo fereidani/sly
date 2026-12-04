@@ -391,11 +391,7 @@ fn quoted_part(text: &[u8], at: usize) -> usize {
         let n = match text.get(pos) {
             Some(b'"') => return pos + 1 - at,
             Some(b' ' | b'\t' | b'[' | b'=') => 1,
-            Some(_) => match make_var(text, pos) {
-                0 => unquoted_byte(text, pos),
-                n => n,
-            },
-            None => 0,
+            _ => element(text, pos, false),
         };
         if n == 0 {
             return 0;

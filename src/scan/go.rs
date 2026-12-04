@@ -136,8 +136,7 @@ impl Go<'_, '_, '_> {
             && self.emit.keeps(Kind::Directive);
         if kept
             && ((self.header && is_build_constraint(text))
-                || text.starts_with(b"//export ")
-                || text.starts_with(b"//extern "))
+                || names_function(text))
         {
             self.blanks = Blanks::Keep;
         }
@@ -322,15 +321,16 @@ fn is_directive(text: &[u8], column_zero: bool) -> bool {
     if text.starts_with(b"//line ") {
         return column_zero;
     }
-    [
-        &b"//go:"[..],
-        b"/*line ",
-        b"//export ",
-        b"//extern ",
-        b"// +build",
-    ]
-    .iter()
-    .any(|p| text.starts_with(p))
+    names_function(text)
+        || [&b"//go:"[..], b"/*line ", b"// +build"]
+            .iter()
+            .any(|p| text.starts_with(p))
+}
+
+/// The `//export` of cgo and the `//extern` of gccgo, which name the
+/// function right below them.
+fn names_function(text: &[u8]) -> bool {
+    text.starts_with(b"//export ") || text.starts_with(b"//extern ")
 }
 
 /// Build constraints, which the toolchain reads only in the file header

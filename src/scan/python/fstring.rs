@@ -103,7 +103,7 @@ fn text(
 fn escape(cur: &mut Cursor<'_>, raw: bool) {
     match (cur.peek_at(1), cur.peek_at(2)) {
         (Some(b'N'), Some(b'{')) if !raw => {
-            let end = cur.rest().iter().position(|&b| b == b'}');
+            let end = memchr::memchr(b'}', cur.rest());
             cur.bump(end.map_or(1, |e| e + 1));
         }
         (Some(b'{' | b'}'), _) => cur.bump(1),

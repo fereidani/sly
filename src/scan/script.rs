@@ -9,9 +9,10 @@ mod ruby;
 
 use super::heredoc::Queue;
 use crate::{
-    bytes::{ends_with_word, is_blank, leading, run_len, trailing},
+    bytes::{ends_with_word, is_blank, leading, run_len, strip_word, trailing},
     cursor::{
-        Closing, Cursor, Indent, Run, heredoc_end, is_word_byte, is_word_start,
+        Closing, Cursor, Indent, Run, heredoc_end, is_ident_byte, is_word_byte,
+        is_word_start,
     },
     emit::{Emitter, Gap, Kind},
     lang::Lang,
@@ -262,12 +263,7 @@ impl<'a> Script<'a, '_, '_> {
             let line = self.cur.rest();
             let ends = match self.dialect {
                 Dialect::Ruby => ruby::is_word_at(line, close),
-                Dialect::Perl => {
-                    line.starts_with(close)
-                        && !line
-                            .get(close.len())
-                            .is_some_and(|&b| is_word_byte(b))
-                }
+                Dialect::Perl => strip_word(line, close).is_some(),
             };
             self.cur.set(self.cur.line_end(true));
             if ends {
@@ -861,9 +857,9 @@ fn is_package_head(before: &[u8]) -> bool {
         && blanks > 0
         && name > 0
         && head.len() < text.len() - name
-        && head.strip_suffix(b"package").is_some_and(|rest| {
-            !rest.last().is_some_and(|&b| is_word_byte(b) || b == b'$')
-        })
+        && head
+            .strip_suffix(b"package")
+            .is_some_and(|rest| !rest.last().is_some_and(|&b| is_ident_byte(b)))
 }
 
 /// True for a Ruby magic comment, such as `# frozen_string_literal: true`,

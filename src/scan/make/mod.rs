@@ -135,7 +135,6 @@ impl<'a> Make<'a, '_, '_> {
 
     /// Starts copying a `define` body if `text` may open one.
     fn opening(&mut self, text: &[u8]) {
-        let text = text.strip_prefix(b"\t").unwrap_or(text);
         if opens_define(text) {
             self.depth = 1;
         }

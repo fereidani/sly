@@ -2,6 +2,7 @@
 
 use super::{
     BASE, Block, Escape, Form, Interp, Layout, Line, Nesting, Str, Table,
+    literal::unicode_escape,
 };
 use crate::{
     bytes::{has_lone_cr, leading, strip_word},
@@ -111,8 +112,9 @@ const fn greedy(s: Str) -> Str {
     Str { greedy: true, ..s }
 }
 
-/// A heredoc, closed only by quotes that start a line.
-const fn heredoc(s: Str) -> Str {
+/// A string closed only by quotes that start a line, as Elixir and Erlang
+/// heredocs and Delphi multiline strings are.
+const fn line_closed(s: Str) -> Str {
     Str {
         line_closer: true,
         ..s
@@ -157,17 +159,9 @@ const C_STYLE_NESTED: Table = Table {
 /// holding `\u000a` ends early and the rest of its line is code, and one
 /// holding `\u002a/` ends at it. Such a comment stays as written.
 fn java_unicode_escape(text: &[u8]) -> bool {
-    text.windows(2).enumerate().any(|(i, w)| {
-        let tail = text.get(i + 1..).unwrap_or_default();
-        let digits = tail
-            .iter()
-            .skip_while(|&&b| b == b'u')
-            .take(4)
-            .map(u8::to_ascii_lowercase);
-        w == b"\\u"
-            && [b"000a", b"000d", b"002a", b"002f"]
-                .iter()
-                .any(|want| digits.clone().eq(want.iter().copied()))
+    memchr::memchr_iter(b'\\', text).any(|i| {
+        let escape = unicode_escape(text.get(i..).unwrap_or_default());
+        matches!(escape, Some((_, 0x0A | 0x0D | 0x2A | 0x2F)))
     })
 }
 
@@ -470,11 +464,11 @@ pub const HASKELL: Table = Table {
 pub const ELIXIR: Table = Table {
     line: &[HASH],
     strings: &[
-        heredoc(with_interp(
+        line_closed(with_interp(
             multiline(b"\"\"\"", b"\"\"\"", Escape::Backslash),
             HASH_BRACE,
         )),
-        heredoc(with_interp(
+        line_closed(with_interp(
             multiline(b"'''", b"'''", Escape::Backslash),
             HASH_BRACE,
         )),
@@ -492,7 +486,7 @@ pub const ERLANG: Table = Table {
         symbol_run: false,
     }],
     strings: &[
-        counted(heredoc(multiline(b"\"\"\"", b"\"\"\"", Escape::None))),
+        counted(line_closed(multiline(b"\"\"\"", b"\"\"\"", Escape::None))),
         multiline(b"\"", b"\"", Escape::Backslash),
         multiline(b"'", b"'", Escape::Backslash),
     ],
@@ -646,7 +640,7 @@ pub const PASCAL: Table = Table {
     strings: &[
         Str {
             guard: delphi_multiline,
-            ..counted(heredoc(multiline(b"'''", b"'''", Escape::None)))
+            ..counted(line_closed(multiline(b"'''", b"'''", Escape::None)))
         },
         multiline(b"`", b"`", Escape::Doubled),
         Str {
@@ -813,11 +807,9 @@ pub const ODIN: Table = Table {
     check: lone_cr,
     next_line: |rest| {
         rest.starts_with(b"{")
-            || [&b"else"[..], b"where"].iter().any(|w| {
-                rest.strip_prefix(*w).is_some_and(|tail| {
-                    !tail.first().is_some_and(|&b| is_word_byte(b))
-                })
-            })
+            || [&b"else"[..], b"where"]
+                .iter()
+                .any(|w| strip_word(rest, w).is_some())
     },
     ..C_STYLE_NESTED
 };

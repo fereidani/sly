@@ -8,7 +8,9 @@
 
 use memchr::{memchr, memmem};
 
-use super::{Ml, Out, comment_kind, ident_len, is_ident_byte, is_ident_start};
+use super::{
+    Ml, Out, comment_kind, ident_len, is_ident_continue, is_ident_start,
+};
 use crate::{
     bytes::{is_blank, leading, run_len},
     cursor::Cursor,
@@ -72,7 +74,7 @@ impl Ml<'_, '_, '_> {
             }
             b'\'' => {
                 let glued = self.code_end == start
-                    && self.cur.prev().is_some_and(is_ident_byte);
+                    && self.cur.prev().is_some_and(is_ident_continue);
                 let Some(len) = char_len(rest, false).filter(|_| !glued) else {
                     return Ok(false);
                 };

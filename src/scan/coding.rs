@@ -9,6 +9,7 @@
 
 mod ruby;
 
+use memchr::{memchr, memchr2, memmem};
 pub(crate) use ruby::magic_entries;
 
 use super::Anomaly;
@@ -172,10 +173,7 @@ fn python(src: &[u8], bom: usize) -> Option<Declaration<'_>> {
     let mut start = bom;
     for _ in 0..2 {
         let rest = src.get(start..)?;
-        let len = rest
-            .iter()
-            .position(|&b| b == b'\n' || b == b'\r')
-            .unwrap_or(rest.len());
+        let len = memchr2(b'\n', b'\r', rest).unwrap_or(rest.len());
         let line = rest.get(..len)?;
         let blanks = leading(line, |b| matches!(b, b' ' | b'\t' | 0x0C));
         let text = line.get(blanks..)?;
@@ -199,38 +197,28 @@ fn python(src: &[u8], bom: usize) -> Option<Declaration<'_>> {
 /// a `coding:` with no name after it does not end the search.
 fn python_name(comment: &[u8]) -> Option<&[u8]> {
     let comment = comment.strip_prefix(b"#")?;
-    let mut from = 0;
-    for _ in 0..comment.len() {
-        let at = from
-            + comment.get(from..)?.windows(7).position(|w| {
-                w.starts_with(b"coding")
-                    && matches!(w.get(6), Some(b':' | b'='))
-            })?;
-        let rest = comment.get(at + 7..)?;
+    memmem::find_iter(comment, b"coding").find_map(|at| {
+        let rest = comment.get(at + 6..)?;
+        let rest = rest
+            .strip_prefix(b":")
+            .or_else(|| rest.strip_prefix(b"="))?;
         let rest = trim_start(rest, is_blank);
         let len =
             leading(rest, |b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
-        if len > 0 {
-            return rest.get(..len);
-        }
-        from = at + 1;
-    }
-    None
+        rest.get(..len).filter(|name| !name.is_empty())
+    })
 }
 
 /// Ruby reads line 1, or line 2 when line 1 is a `#!` line, if the
 /// comment is the first token on it.
 fn ruby(src: &[u8], bom: usize) -> Option<Declaration<'_>> {
     let start = if bom == 0 && src.starts_with(b"#!") {
-        1 + src.iter().position(|&b| b == b'\n')?
+        1 + memchr(b'\n', src)?
     } else {
         bom
     };
     let rest = src.get(start..)?;
-    let len = rest
-        .iter()
-        .position(|&b| b == b'\n')
-        .map_or(rest.len(), |n| n + 1);
+    let len = memchr(b'\n', rest).map_or(rest.len(), |n| n + 1);
     let line = rest.get(..len)?;
     let blanks =
         leading(line, |b| matches!(b, b' ' | b'\t' | 0x0B | 0x0C | b'\r'));

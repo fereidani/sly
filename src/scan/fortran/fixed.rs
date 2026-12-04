@@ -88,7 +88,7 @@ impl Fixed<'_, '_, '_> {
             let kind = comment_kind(text, true);
             self.emit.comment_exact(text, kind, Gap::Nothing);
         } else if matches!(text.first(), Some(b'd' | b'D')) {
-            self.debug(text)?;
+            self.debug_line(text)?;
         } else if body.is_empty() {
             self.closed()?;
         } else if body.first() == Some(&b'!') && !continues_with(text, indent) {
@@ -118,7 +118,7 @@ impl Fixed<'_, '_, '_> {
 
     /// Copies a line with `D` in column 1, which compilers read as a
     /// comment or as code depending on their options.
-    fn debug(&mut self, text: &[u8]) -> Result<(), Anomaly> {
+    fn debug_line(&mut self, text: &[u8]) -> Result<(), Anomaly> {
         if self.open != Open::Nothing {
             return Err(Anomaly::AmbiguousLiteral);
         }

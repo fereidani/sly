@@ -384,7 +384,7 @@ fn r_raw(rest: &[u8]) -> Result<Found, Anomaly> {
 
 /// Offset of the first `close` in `hay` that starts a line, after
 /// indentation. `hay` begins on the opening line, which never counts.
-fn line_closer(hay: &[u8], close: &[u8]) -> Option<usize> {
+fn find_line_closer(hay: &[u8], close: &[u8]) -> Option<usize> {
     memmem::find_iter(hay, close)
         .find(|&i| starts_line(hay.get(..i).unwrap_or_default()))
 }
@@ -404,7 +404,7 @@ fn erlang_sigil(rest: &[u8]) -> Found {
     let quotes = leading(body, |b| b == b'"');
     if quotes >= 3 {
         let close = body.get(..quotes).unwrap_or_default();
-        return line_closer(body.get(quotes..).unwrap_or_default(), close)
+        return find_line_closer(body.get(quotes..).unwrap_or_default(), close)
             .map_or(Found::Open, |i| Found::Len(at + 2 * quotes + i));
     }
     let Some(&open) = body.first().filter(|d| b"([{</|'\"`#".contains(d))
@@ -435,7 +435,8 @@ fn sigil(rest: &[u8], t: &Table) -> Result<Found, Anomaly> {
     let mut cur = Cursor::new(rest);
     if body.starts_with(b"\"\"\"") || body.starts_with(b"'''") {
         let close = body.get(..3).unwrap_or_default();
-        let Some(i) = line_closer(body.get(3..).unwrap_or_default(), close)
+        let Some(i) =
+            find_line_closer(body.get(3..).unwrap_or_default(), close)
         else {
             return Ok(Found::Open);
         };
@@ -558,7 +559,7 @@ fn counted(mut cur: Cursor<'_>, rule: &Str) -> Result<usize, Anomaly> {
     let closing = [quote; MAX_QUOTES];
     let close = closing.get(..run).ok_or(Anomaly::TooDeep)?;
     let i = if rule.line_closer {
-        line_closer(cur.rest(), close)
+        find_line_closer(cur.rest(), close)
     } else {
         memmem::find(cur.rest(), close)
     }
@@ -758,7 +759,7 @@ fn unicode_char(
 
 /// Length and value of the Java unicode escape `\uXXXX`, with one or
 /// more `u`, that starts `rest`.
-fn unicode_escape(rest: &[u8]) -> Option<(usize, u32)> {
+pub(super) fn unicode_escape(rest: &[u8]) -> Option<(usize, u32)> {
     let tail = rest.strip_prefix(b"\\")?;
     let us = leading(tail, |b| b == b'u');
     let hex = tail.get(us..us + 4).filter(|_| us > 0)?;

@@ -170,7 +170,7 @@ impl Nix<'_, '_, '_> {
         let interp = if indented {
             skip_indented(&mut probe)
         } else {
-            skip_quoted(&mut probe)
+            skip_double_quoted(&mut probe)
         }
         .ok_or(Anomaly::UnterminatedLiteral)?;
         self.literal_until(probe.pos());
@@ -225,7 +225,7 @@ impl Nix<'_, '_, '_> {
 /// Skips the body of a `"` string up to and past its closing quote or
 /// the next `${`, and returns whether `${` stopped it. A `$` takes the
 /// byte after it along unless that is `{`, `"` or `\`, so `$${` is text.
-fn skip_quoted(cur: &mut Cursor<'_>) -> Option<bool> {
+fn skip_double_quoted(cur: &mut Cursor<'_>) -> Option<bool> {
     for _ in 0..=cur.remaining() {
         let i = memchr3(b'"', b'\\', b'$', cur.rest())?;
         cur.bump(i);
@@ -246,9 +246,9 @@ fn skip_quoted(cur: &mut Cursor<'_>) -> Option<bool> {
     None
 }
 
-/// Skips the body of a `''` string like [`skip_quoted`]. Its escapes are
-/// `'''`, `''$` and `''\` with any byte; a `$` takes the byte after it
-/// along unless that is `{` or `'`.
+/// Skips the body of a `''` string like [`skip_double_quoted`]. Its
+/// escapes are `'''`, `''$` and `''\` with any byte; a `$` takes the byte
+/// after it along unless that is `{` or `'`.
 fn skip_indented(cur: &mut Cursor<'_>) -> Option<bool> {
     for _ in 0..=cur.remaining() {
         let i = memchr2(b'\'', b'$', cur.rest())?;

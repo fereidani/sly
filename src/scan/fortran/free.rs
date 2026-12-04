@@ -127,7 +127,7 @@ impl Free<'_, '_, '_> {
                 Ok(close)
             }
             b'!' => {
-                self.trailing(rest);
+                self.trailing_comment(rest);
                 Ok(cur.end)
             }
             b'&' => {
@@ -136,7 +136,7 @@ impl Free<'_, '_, '_> {
                 self.emit.code(b"&");
                 if after.is_empty() || after.first() == Some(&b'!') {
                     self.continued = true;
-                    self.trailing(after);
+                    self.trailing_comment(after);
                     return Ok(cur.end);
                 }
                 Ok(i + 1)
@@ -197,7 +197,7 @@ impl Free<'_, '_, '_> {
     }
 
     /// Writes or drops the comment `text` that ends a code line.
-    fn trailing(&mut self, text: &[u8]) {
+    fn trailing_comment(&mut self, text: &[u8]) {
         let text = trim_end(text, is_blank);
         if !text.is_empty() {
             let kind = comment_kind(text, false);

@@ -118,14 +118,18 @@ impl<'a, 'o> Scan<'a, 'o> for C<'a, '_, 'o> {
                 self.expect = Expect::Other;
                 self.emit.newline();
             }
-            b'\\' if splice_len(self.cur.rest()) > 0 => {
-                self.flush();
-                self.cur.bump(splice_len(self.cur.rest()));
-                self.emit.splice();
-            }
-            b'?' if trigraph_splice_len(self.cur.rest()) > 0 => {
-                self.trigraph_splice();
-            }
+            b'\\' => match splice_len(self.cur.rest()) {
+                0 => self.token(b)?,
+                len => {
+                    self.flush();
+                    self.cur.bump(len);
+                    self.emit.splice();
+                }
+            },
+            b'?' => match trigraph_splice_len(self.cur.rest()) {
+                0 => self.token(b)?,
+                len => self.trigraph_splice(len),
+            },
             b'/' => {
                 // Splices may separate the two bytes of a comment opener.
                 let rest = self.cur.rest().get(1..).unwrap_or_default();
@@ -195,9 +199,9 @@ impl C<'_, '_, '_> {
     /// read as one. Written either way, its line break stays, the next
     /// line keeps a space for its indentation and a blank line after it
     /// stays; the next line may then start a directive too.
-    fn trigraph_splice(&mut self) {
+    fn trigraph_splice(&mut self, len: usize) {
         self.flush();
-        self.cur.bump(trigraph_splice_len(self.cur.rest()));
+        self.cur.bump(len);
         self.emit.splice_as(b"??/");
         self.line_begin = true;
     }
