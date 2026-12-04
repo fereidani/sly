@@ -172,6 +172,24 @@ fn r_raw_strings() {
 }
 
 #[test]
+fn raw_delimiter_runs_too_long_to_follow_are_refused() {
+    // A raw string whose run of dashes or hashes is too long to follow
+    // must not be read as code, where `#` would start a comment.
+    let dashes = "-".repeat(65);
+    refuses(
+        Lang::R,
+        &format!("x <- r\"{dashes}( a \" # b ){dashes}\"\n"),
+        Anomaly::TooDeep,
+    );
+    let hashes = "#".repeat(70);
+    refuses(
+        Lang::Swift,
+        &format!("let s = {hashes}\"a\"{hashes}\n"),
+        Anomaly::TooDeep,
+    );
+}
+
+#[test]
 fn r_user_operator_may_hold_a_hash() {
     // `%#%` is an operator name, so the `#` in it starts no comment.
     let src = "x <- a %#% b # c\ny <- a %in% b %% 2\n";

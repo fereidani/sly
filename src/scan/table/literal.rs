@@ -19,7 +19,9 @@ use crate::{
 /// Deepest nesting of strings inside embedded code.
 const MAX_DEPTH: usize = 32;
 
-/// Longest quote run of a counted raw string.
+/// Longest delimiter run followed: the quotes of a counted raw string,
+/// or the hashes or dashes around a raw string's quotes. A longer run
+/// leaves the file unchanged.
 const MAX_QUOTES: usize = 64;
 
 impl Scanner<'_, '_, '_, '_> {
@@ -137,7 +139,7 @@ impl Scanner<'_, '_, '_, '_> {
         let after_word = prev.is_some_and(is_word_byte);
         let found = match rest.first() {
             Some(b'#') if t.raw_hash => raw_hash(rest, t)?,
-            Some(b'r' | b'R') if t.r_raw && !after_word => r_raw(rest),
+            Some(b'r' | b'R') if t.r_raw && !after_word => r_raw(rest)?,
             Some(b'~') if t.sigils => sigil(rest, t)?,
             Some(b'~') if t.erlang_sigils => erlang_sigil(rest),
             Some(b'~') if t.tilde_regex => tilde_regex(rest),
@@ -240,13 +242,13 @@ fn raw_hash(rest: &[u8], t: &Table) -> Result<Found, Anomaly> {
         return Ok(Found::No);
     };
     let mut closing = [b'#'; MAX_QUOTES + 3];
-    let Some(head) = closing.get_mut(..quote.len()) else {
-        return Ok(Found::No);
-    };
-    head.copy_from_slice(quote);
-    let Some(close) = closing.get(..quote.len() + hashes) else {
-        return Ok(Found::Open);
-    };
+    let close = closing
+        .get_mut(..quote.len() + hashes)
+        .ok_or(Anomaly::TooDeep)?;
+    if let Some(head) = close.get_mut(..quote.len()) {
+        head.copy_from_slice(quote);
+    }
+    let close = &*close;
     let from = hashes + quote.len();
     if quote == b"/" {
         return Ok(close_after(rest, from, close));
@@ -369,25 +371,24 @@ fn bracket_agrees(rest: &[u8], close: usize) -> Found {
 }
 
 /// R `r"(...)"`, `R'[...]'` and `r"--{...}--"`.
-fn r_raw(rest: &[u8]) -> Found {
+fn r_raw(rest: &[u8]) -> Result<Found, Anomaly> {
     let Some(&quote) = rest.get(1).filter(|&&q| q == b'"' || q == b'\'') else {
-        return Found::No;
+        return Ok(Found::No);
     };
     let dashes = run_len(rest, 2, |b| b == b'-');
     let Some(&open) = rest.get(2 + dashes).filter(|b| b"([{".contains(b))
     else {
-        return Found::No;
+        return Ok(Found::No);
     };
     let mut closing = [b'-'; MAX_QUOTES + 2];
-    let Some(last) = closing.get_mut(dashes + 1) else {
-        return Found::No;
-    };
-    *last = quote;
-    if let Some(first) = closing.first_mut() {
+    let close = closing.get_mut(..dashes + 2).ok_or(Anomaly::TooDeep)?;
+    if let Some(first) = close.first_mut() {
         *first = closing_bracket(open);
     }
-    let close = closing.get(..dashes + 2).unwrap_or_default();
-    close_after(rest, dashes + 3, close)
+    if let Some(last) = close.last_mut() {
+        *last = quote;
+    }
+    Ok(close_after(rest, dashes + 3, close))
 }
 
 /// Offset of the first `close` in `hay` that starts a line, after
