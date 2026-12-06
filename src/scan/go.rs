@@ -70,6 +70,7 @@ impl<'a, 'o> Scan<'a, 'o> for Go<'a, '_, 'o> {
     #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         match b {
+            b' ' if self.space_in_run(continues_run) => {}
             b' ' | b'\t' | b'\r' => {
                 self.flush();
                 self.cur.eat_while(|b| matches!(b, b' ' | b'\t' | b'\r'));
@@ -337,6 +338,14 @@ fn names_function(text: &[u8]) -> bool {
 /// and only when a blank line follows them.
 fn is_build_constraint(text: &[u8]) -> bool {
     text.starts_with(b"//go:build") || text.starts_with(b"// +build")
+}
+
+/// True if a token starting with `b` adds to the run of code rather than
+/// starting whitespace, a comment or a literal.
+const fn continues_run(b: u8) -> bool {
+    b.is_ascii()
+        && !b.is_ascii_whitespace()
+        && !matches!(b, b'/' | b'"' | b'\'' | b'`')
 }
 
 const SPECIAL: ByteSet = byte_set!(|b| matches!(

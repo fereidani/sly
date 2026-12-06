@@ -140,6 +140,7 @@ impl<'a, 'o> Scan<'a, 'o> for Python<'a, '_, 'o> {
             self.spliced = false;
         }
         match b {
+            b' ' if self.space_in_run(continues_run) => {}
             b' ' | b'\t' | 0x0C => {
                 self.flush();
                 self.cur.eat_while(|b| matches!(b, b' ' | b'\t' | 0x0C));
@@ -341,6 +342,7 @@ impl Python<'_, '_, '_> {
             self.lambda = Some(lambda);
             // Placed in case the lambda starts its physical line; other
             // code on the line would have written it already.
+            self.run.settle(&self.cur, self.emit);
             self.lambda_line(lambda);
         }
         self.run.mark(start);
@@ -513,6 +515,14 @@ fn prefix(word: &[u8], dialect: Dialect) -> Option<bool> {
         b"f" | b"t" | b"fr" | b"rf" | b"tr" | b"rt" => Some(true),
         _ => None,
     }
+}
+
+/// True if a token starting with `b` adds to the run of code rather than
+/// starting whitespace, a comment, a literal or a line continuation.
+const fn continues_run(b: u8) -> bool {
+    b.is_ascii()
+        && !b.is_ascii_whitespace()
+        && !matches!(b, b'#' | b'\\' | b'"' | b'\'')
 }
 
 const SPECIAL: ByteSet = byte_set!(|b| matches!(

@@ -62,6 +62,7 @@ impl<'a, 'o> Scan<'a, 'o> for Shell<'a, '_, 'o> {
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         let next = self.cur.peek_at(1);
         match b {
+            b' ' if self.space_in_run(continues_run) => {}
             b' ' | b'\t' => {
                 self.flush();
                 self.cur.eat_while(is_blank);
@@ -358,6 +359,18 @@ const BREAKS_WORD: ByteSet = byte_set!(|b| matches!(
         | b'<'
         | b'>'
 ));
+
+/// True if a token starting with `b` adds to the run of code rather than
+/// starting whitespace, a comment, a quote, an expansion or a heredoc,
+/// which depend on the byte before them.
+const fn continues_run(b: u8) -> bool {
+    b.is_ascii()
+        && !b.is_ascii_whitespace()
+        && !matches!(
+            b,
+            b'#' | b'\\' | b'\'' | b'"' | b'`' | b'$' | b'=' | b'(' | b'<'
+        )
+}
 
 const SPECIAL: ByteSet = byte_set!(|b| matches!(
     b,

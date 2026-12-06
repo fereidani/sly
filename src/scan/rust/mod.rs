@@ -59,6 +59,7 @@ impl<'a, 'o> Scan<'a, 'o> for Rust<'a, '_, 'o> {
     #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         match b {
+            b' ' if self.space_in_run(continues_run) => {}
             b' ' | b'\t' | b'\r' | 0x0B | 0x0C => self.whitespace(),
             0xC2 | 0xE2 if unicode_space_width(self.cur.rest()) > 0 => {
                 self.whitespace();
@@ -190,8 +191,11 @@ impl Rust<'_, '_, '_> {
     fn whitespace(&mut self) {
         self.flush();
         for _ in 0..self.cur.remaining() {
-            let width = space_width(self.cur.rest());
-            if width == 0 || self.cur.peek() == Some(b'\n') {
+            if self.cur.eat_while(|b| b != b'\n' && is_ascii_space(b)) > 0 {
+                continue;
+            }
+            let width = unicode_space_width(self.cur.rest());
+            if width == 0 {
                 break;
             }
             self.cur.bump(width);
@@ -366,20 +370,23 @@ fn skip_trivia(s: &[u8], i: usize) -> usize {
     let mut cur = Cursor::new(s);
     cur.set(i);
     for _ in 0..=s.len() {
+        if cur.eat_while(is_ascii_space) > 0 {
+            continue;
+        }
         let start = cur.pos();
-        let width = space_width(cur.rest());
+        let rest = cur.rest();
+        let width = unicode_space_width(rest);
         if width > 0 {
             cur.bump(width);
-        } else if cur.at(b"//") {
+        } else if !rest.starts_with(b"/") {
+            break;
+        } else if starts_doc_comment(rest) {
+            return start;
+        } else if rest.starts_with(b"//") {
             cur.set(cur.line_end(false));
-            if is_doc_comment(cur.since(start)) {
-                return start;
-            }
-        } else if cur.at(b"/*") {
+        } else if rest.starts_with(b"/*") {
             cur.bump(2);
-            if !cur.skip_nested(b"/*", b"*/")
-                || is_doc_comment(cur.since(start))
-            {
+            if !cur.skip_nested(b"/*", b"*/") {
                 return start;
             }
         } else {
@@ -387,6 +394,17 @@ fn skip_trivia(s: &[u8], i: usize) -> usize {
         }
     }
     cur.pos()
+}
+
+/// True if a doc comment starts `rest`, which its first four bytes tell:
+/// the empty `/**/` is the one comment shorter than its doc prefix.
+fn starts_doc_comment(rest: &[u8]) -> bool {
+    is_doc_comment(rest) && !rest.starts_with(b"/**/")
+}
+
+/// True for the ASCII whitespace that Rust skips, line breaks included.
+const fn is_ascii_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C)
 }
 
 /// Length of the identifier at the start of `s`. A Unicode space ends
@@ -527,6 +545,14 @@ const fn is_keyword(word: &[u8]) -> bool {
             | b"virtual"
             | b"yield"
     )
+}
+
+/// True if a token starting with `b` adds to the run of code rather than
+/// starting whitespace, a comment or a literal.
+const fn continues_run(b: u8) -> bool {
+    b.is_ascii()
+        && !b.is_ascii_whitespace()
+        && !matches!(b, b'/' | b'"' | b'\'')
 }
 
 const SPECIAL: ByteSet = byte_set!(|b| matches!(

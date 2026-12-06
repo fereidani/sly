@@ -71,6 +71,7 @@ impl<'a, 'o> Scan<'a, 'o> for Php<'a, '_, 'o> {
         }
         let next = self.cur.peek_at(1);
         match b {
+            b' ' if self.space_in_run(continues_run) => {}
             b' ' | b'\t' => {
                 self.flush();
                 self.cur.eat_while(is_blank);
@@ -609,6 +610,14 @@ const PHPUNIT_TAGS: &[&[u8]] = &[
     b"testdox",
     b"ticket",
 ];
+
+/// True if a token starting with `b` adds to the run of code rather than
+/// starting whitespace, a comment, a literal or the end of the code.
+const fn continues_run(b: u8) -> bool {
+    b.is_ascii()
+        && !b.is_ascii_whitespace()
+        && !matches!(b, b'?' | b'#' | b'/' | b'\'' | b'"' | b'`' | b'<' | b';')
+}
 
 const SPECIAL: ByteSet = byte_set!(|b| matches!(
     b,

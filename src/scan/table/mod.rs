@@ -326,12 +326,15 @@ pub fn run(
     emit: &mut Emitter<'_>,
 ) -> Result<(), Anomaly> {
     (table.check)(src)?;
+    let runs_take_spaces =
+        table.layout != Layout::Columns && emit.writes_spaces();
     let mut scanner = Scanner {
         cur: Cursor::new(src),
         emit,
         run: Run::default(),
         table,
         special: special_bytes(table),
+        runs_take_spaces,
         line_begin: true,
         first_on_line: true,
         directive: false,
@@ -375,6 +378,9 @@ struct Scanner<'a, 'e, 'o, 't> {
     run: Run,
     table: &'t Table,
     special: ByteSet,
+    /// Runs of code may take in single spaces, as outside tight mode,
+    /// where the layout leaves spacing to the emitter.
+    runs_take_spaces: bool,
     /// At the start of a line, before its indentation.
     line_begin: bool,
     /// No token yet on this line.
@@ -443,6 +449,14 @@ impl<'a, 'o> Scan<'a, 'o> for Scanner<'a, '_, 'o, '_> {
         }
         match b {
             b' ' | b'\t' | 0x0B | 0x0C => {
+                let special = &self.special;
+                if self.runs_take_spaces
+                    && self.run.space(&mut self.cur, self.emit, |b| {
+                        !special.contains(b)
+                    })
+                {
+                    return Ok(());
+                }
                 self.flush();
                 let start = self.cur.pos();
                 self.cur

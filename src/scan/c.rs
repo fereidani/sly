@@ -98,6 +98,7 @@ impl<'a, 'o> Scan<'a, 'o> for C<'a, '_, 'o> {
     #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         match b {
+            b' ' if self.space_in_run(continues_run) => {}
             b' ' | b'\t' | 0x0B | 0x0C => {
                 self.flush();
                 self.cur
@@ -515,6 +516,7 @@ impl C<'_, '_, '_> {
             }
             _ => return,
         };
+        self.run.settle(&self.cur, self.emit);
         self.emit.branch(branch);
     }
 
@@ -734,6 +736,12 @@ fn splices_len(rest: &[u8]) -> usize {
         total += n;
     }
     total
+}
+
+/// True if a token starting with `b` adds to the run of code rather than
+/// starting a comment, a literal or a splice.
+const fn continues_run(b: u8) -> bool {
+    !matches!(b, b'\\' | b'?' | b'/' | b'"' | b'\'') && !b.is_ascii_whitespace()
 }
 
 const SPECIAL: ByteSet = byte_set!(|b| matches!(

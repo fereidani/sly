@@ -197,6 +197,7 @@ impl<'a, 'o> Scan<'a, 'o> for Script<'a, '_, 'o> {
             self.declared = std::mem::take(&mut self.decl);
         }
         match b {
+            b' ' if self.space_in_run(continues_run) => {}
             b' ' | b'\t' | 0x0B | 0x0C => {
                 self.flush();
                 self.cur
@@ -835,6 +836,33 @@ fn skip_replacement(cur: &mut Cursor<'_>, open: u8) -> bool {
         }
         _ => false,
     }
+}
+
+/// True if a token starting with `b` adds to the run of code rather than
+/// starting whitespace, a comment, a literal, a heredoc or a brace that
+/// may end string interpolation.
+const fn continues_run(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'_' | b'('
+                | b')'
+                | b'['
+                | b']'
+                | b','
+                | b';'
+                | b'.'
+                | b'='
+                | b'+'
+                | b'-'
+                | b'*'
+                | b'&'
+                | b'|'
+                | b'!'
+                | b'^'
+                | b'~'
+                | b'>'
+        )
 }
 
 /// Bytes of an operator method name, as in `def <=>` or `:[]=`.

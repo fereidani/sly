@@ -103,6 +103,7 @@ pub enum Scope {
 pub fn macro_scope(src: &[u8]) -> Result<Scope, usize> {
     let mut lex = Lexer {
         cur: Cursor::new(src),
+        ahead: None,
     };
     for _ in 0..=src.len() {
         let end = lex.cur.pos();
@@ -232,15 +233,34 @@ impl Path<'_> {
 #[derive(Clone, Copy, Debug)]
 struct Lexer<'a> {
     cur: Cursor<'a>,
+    /// The token after the cursor once [`Lexer::peek`] has read it, with
+    /// the offset where it ends.
+    ahead: Option<(Tok<'a>, usize)>,
 }
 
 impl<'a> Lexer<'a> {
-    fn peek(&self) -> Tok<'a> {
-        let mut probe = *self;
-        probe.next()
+    fn peek(&mut self) -> Tok<'a> {
+        if let Some((tok, _)) = self.ahead {
+            return tok;
+        }
+        let start = self.cur.pos();
+        let tok = self.read();
+        self.ahead = Some((tok, self.cur.pos()));
+        self.cur.set(start);
+        tok
     }
 
     fn next(&mut self) -> Tok<'a> {
+        if let Some((tok, end)) = self.ahead.take() {
+            self.cur.set(end);
+            return tok;
+        }
+        self.read()
+    }
+
+    /// Reads the next token, skipping whitespace and comments other than
+    /// doc comments, and moves past it.
+    fn read(&mut self) -> Tok<'a> {
         self.cur.bump(skip_trivia(self.cur.rest(), 0));
         let Some(b) = self.cur.peek() else {
             return Tok::End;

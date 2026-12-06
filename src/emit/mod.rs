@@ -9,7 +9,7 @@
 
 mod brackets;
 
-use memchr::{memchr_iter, memrchr};
+use memchr::{memchr, memchr_iter, memrchr};
 
 pub use self::brackets::Branch;
 use self::brackets::{Brackets, Conditionals};
@@ -231,6 +231,12 @@ impl<'o> Emitter<'o> {
     /// Whitespace between tokens on one line.
     pub fn space(&mut self) {
         self.pend(Pending::Space);
+    }
+
+    /// True if every space between tokens on a line is written as one
+    /// space, as it is outside tight mode.
+    pub const fn writes_spaces(&self) -> bool {
+        !self.style.tight
     }
 
     /// Whitespace that tight mode must keep, such as between a C macro
@@ -540,7 +546,43 @@ impl<'o> Emitter<'o> {
 
     /// Writes whatever whitespace is pending before `next`, which is not
     /// empty.
+    #[inline]
     fn flush(&mut self, next: &[u8], force_space: bool) {
+        // Outside tight mode, most writes follow nothing or one space on
+        // the same line, which need none of the rules of `flush_rules`.
+        let Waiting {
+            pending,
+            apart,
+            eaten,
+            ..
+        } = self.waiting;
+        if self.style.tight
+            || self.line_start
+            || apart
+            || eaten != Eaten::None
+            || pending == Pending::Newline
+        {
+            self.flush_rules(next, force_space);
+            return;
+        }
+        if pending == Pending::Space {
+            if self.space_text.is_empty() {
+                self.out.push(b' ');
+            } else {
+                self.out.extend_from_slice(&self.space_text);
+            }
+        }
+        self.waiting = Waiting::default();
+        self.indent_text.clear();
+        self.space_text.clear();
+        self.exact_tail = false;
+    }
+
+    /// Body of [`Emitter::flush`] for line breaks, line starts, and the
+    /// spaces that tight mode or a dropped comment decide on. Kept out of
+    /// line so that the common case inlines into every write.
+    #[inline(never)]
+    fn flush_rules(&mut self, next: &[u8], force_space: bool) {
         let first = next.first().copied().unwrap_or(b' ');
         let Waiting {
             mut pending,
@@ -833,7 +875,7 @@ impl<'o> Emitter<'o> {
     /// Line breaks in `text`: every LF, plus each CR that no LF follows
     /// when the language reads a lone CR as a line break.
     fn count_lines(&self, text: &[u8]) -> u32 {
-        let lf = memchr_iter(b'\n', text).count();
+        let lf = count_line_feeds(text);
         let cr = if self.style.lexis.cr_breaks {
             memchr_iter(b'\r', text)
                 .filter(|&i| text.get(i + 1) != Some(&b'\n'))
@@ -868,6 +910,14 @@ pub fn push_decimal(out: &mut Vec<u8>, n: u64) {
         }
     }
     out.extend_from_slice(digits.get(start..).unwrap_or_default());
+}
+
+/// Number of line feeds in `text`. Most literals and comments hold none,
+/// and one search settles that faster than a count.
+fn count_line_feeds(text: &[u8]) -> usize {
+    memchr(b'\n', text).map_or(0, |i| {
+        1 + memchr_iter(b'\n', text.get(i + 1..).unwrap_or_default()).count()
+    })
 }
 
 /// True if `out` ends with a decimal float whose last byte is its point,

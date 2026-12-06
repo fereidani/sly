@@ -467,14 +467,20 @@ const fn min(a: usize, b: usize) -> usize {
 ///
 /// Scanners mark the first code byte and flush the whole stretch when
 /// whitespace, a comment or a literal begins, so the emitter sees one call
-/// per run instead of one per token.
+/// per run instead of one per token. A run may also take in a single space
+/// between two tokens, where the emitter writes every such space as it is
+/// (see [`Run::space`]).
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Run(Option<usize>);
+pub struct Run {
+    start: Option<usize>,
+    /// Offset just past the last space a run took in, or 0.
+    space_end: usize,
+}
 
 impl Run {
     /// Records `pos` as the start of the run unless one is open.
     pub fn mark(&mut self, pos: usize) {
-        self.0.get_or_insert(pos);
+        self.start.get_or_insert(pos);
     }
 
     /// Adds the next `n` bytes to the run and moves `cur` past them.
@@ -483,12 +489,49 @@ impl Run {
         cur.bump(n);
     }
 
+    /// Takes the space at the cursor into the open run and moves past it,
+    /// if it is a single space before a byte for which `code` holds, one
+    /// that continues the run as plain code, and `emit` writes every space
+    /// between tokens. Returns whether it did.
+    pub fn space(
+        &mut self,
+        cur: &mut Cursor<'_>,
+        emit: &Emitter<'_>,
+        code: impl Fn(u8) -> bool,
+    ) -> bool {
+        let taken = emit.writes_spaces()
+            && self.start.is_some()
+            && cur.peek() == Some(b' ')
+            && cur.peek_at(1).is_some_and(code);
+        if taken {
+            cur.bump(1);
+            self.space_end = cur.pos();
+        }
+        taken
+    }
+
+    /// Emits the open run through the last space it took in, which stays
+    /// pending, so the code left in the run is what it would hold had it
+    /// taken in no space. Scanners call this before changing how the
+    /// whitespace pending in `emit` is written.
+    pub fn settle(&mut self, cur: &Cursor<'_>, emit: &mut Emitter<'_>) {
+        if let Some(start) = self.start
+            && self.space_end > start
+        {
+            emit.code(cur.slice(start, self.space_end - 1));
+            emit.space();
+            self.start = Some(self.space_end);
+        }
+    }
+
     /// Emits the open run up to the cursor.
+    #[inline]
     pub fn flush(&mut self, cur: &Cursor<'_>, emit: &mut Emitter<'_>) {
         self.flush_until(cur, cur.pos(), emit);
     }
 
     /// Emits the open run and passes over the line break at the cursor.
+    #[inline]
     pub fn line_break(&mut self, cur: &mut Cursor<'_>, emit: &mut Emitter<'_>) {
         self.flush(cur, emit);
         cur.eat_line_break(true);
@@ -496,16 +539,32 @@ impl Run {
     }
 
     /// Emits the open run up to `end`, which must not exceed the cursor.
+    #[inline]
     pub fn flush_until(
         &mut self,
         cur: &Cursor<'_>,
         end: usize,
         emit: &mut Emitter<'_>,
     ) {
-        if let Some(start) = self.0.take() {
-            debug_assert!(end <= cur.pos(), "run end past the cursor");
+        let Some(start) = self.start.take() else {
+            return;
+        };
+        debug_assert!(end <= cur.pos(), "run end past the cursor");
+        // A space taken in by an earlier run lies before this one.
+        if end == self.space_end && end > start {
+            Self::code_and_space(cur.slice(start, end - 1), emit);
+        } else {
             emit.code(cur.slice(start, end));
         }
+    }
+
+    /// Emits `code` and leaves the space a run took in after it pending,
+    /// since what follows may drop it, as a comment that ends the line
+    /// does. Rare, since a run takes in a space only before more code.
+    #[cold]
+    fn code_and_space(code: &[u8], emit: &mut Emitter<'_>) {
+        emit.code(code);
+        emit.space();
     }
 }
 

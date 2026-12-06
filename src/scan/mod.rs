@@ -52,6 +52,15 @@ pub(crate) trait Lexer<'a, 'o> {
         run.flush(cur, emit);
     }
 
+    /// Takes the space at the cursor into the run of code, if a byte for
+    /// which `code` holds, one that continues the run, follows it. Returns
+    /// whether it did (see [`Run::space`]).
+    #[inline]
+    fn space_in_run(&mut self, code: impl Fn(u8) -> bool) -> bool {
+        let (cur, run, emit) = self.parts();
+        run.space(cur, emit, code)
+    }
+
     /// Emits the run of code, then the bytes from the cursor to `end` as
     /// one literal, and moves to `end`.
     #[inline]

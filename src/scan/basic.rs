@@ -173,6 +173,7 @@ impl<'a, 'o> Scan<'a, 'o> for Basic<'a, '_, 'o> {
             self.emit.keep_break();
         }
         match b {
+            b' ' if self.space_in_run(continues_run) => {}
             b' ' | b'\t' => {
                 self.flush();
                 self.cur.eat_while(is_blank);
@@ -463,6 +464,15 @@ impl Basic<'_, '_, '_> {
         }
         Ok(())
     }
+}
+
+/// True if a token starting with `b` adds to the run of code rather than
+/// starting whitespace, a comment, a literal, a bracketed name or a line
+/// continuation, which needs the space before it.
+const fn continues_run(b: u8) -> bool {
+    b.is_ascii()
+        && !b.is_ascii_whitespace()
+        && !matches!(b, b'\'' | b'"' | b'$' | b'[' | b'_' | b'#')
 }
 
 /// VB.NET characters outside ASCII that the scanner must not take as part

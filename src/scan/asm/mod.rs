@@ -149,7 +149,10 @@ impl<'a, 'o> Scan<'a, 'o> for Asm<'a, '_, 'o> {
     #[inline]
     fn step(&mut self, b: u8) -> Result<(), Anomaly> {
         let next = self.cur.peek_at(1);
+        let comment = self.syntax.comment;
         match b {
+            b' ' if self
+                .space_in_run(|b| continues_run(b) && Some(b) != comment) => {}
             b' ' | b'\t' | b'\r' => {
                 self.flush();
                 self.cur.eat_while(|b| matches!(b, b' ' | b'\t' | b'\r'));
@@ -570,6 +573,35 @@ const MASM_FIRST: &[&[u8]] = &[
 /// Words that follow a name on a MASM line.
 const MASM_SECOND: &[&[u8]] =
     &[b"proc", b"endp", b"segment", b"ends", b"textequ"];
+
+/// True if a token starting with `b` adds to the run of code rather than
+/// starting whitespace, a comment, a literal or a splice, unless `b` is
+/// the comment character of the syntax.
+const fn continues_run(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'_' | b'.'
+                | b'$'
+                | b'%'
+                | b','
+                | b'('
+                | b')'
+                | b'['
+                | b']'
+                | b'{'
+                | b'}'
+                | b'+'
+                | b'-'
+                | b'='
+                | b':'
+                | b'<'
+                | b'>'
+                | b'&'
+                | b'^'
+                | b'~'
+        )
+}
 
 const SPECIAL: ByteSet = byte_set!(|b| matches!(
     b,

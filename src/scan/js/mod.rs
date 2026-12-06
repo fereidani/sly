@@ -329,6 +329,9 @@ impl Js<'_, '_, '_> {
 
     /// Whitespace that starts with a `width`-byte character.
     fn space(&mut self, width: usize) {
+        if self.space_in_run(continues_run) {
+            return;
+        }
         self.flush();
         self.cur.bump(width);
         self.cur
@@ -786,6 +789,14 @@ fn webpack_magic(body: &[u8]) -> bool {
     body.strip_prefix(b"webpack")
         .and_then(<[u8]>::first)
         .is_some_and(u8::is_ascii_uppercase)
+}
+
+/// True if a token starting with `b` adds to the run of code rather than
+/// starting whitespace, a comment, a literal or a JSX element.
+const fn continues_run(b: u8) -> bool {
+    b.is_ascii()
+        && !b.is_ascii_whitespace()
+        && !matches!(b, b'/' | b'\'' | b'"' | b'`' | b'<')
 }
 
 /// Length of the whitespace character other than a line break at the
