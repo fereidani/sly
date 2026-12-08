@@ -258,6 +258,24 @@ fn tight_keeps_items_that_attribute_macros_read() {
 }
 
 #[test]
+fn tight_items_that_macros_read_end_after_generic_equals() {
+    // A `=` between angle brackets, as in a generic default or an
+    // associated type binding, does not make the item an assignment that
+    // only a `;` ends.
+    let src = "#[cfg_attr(feature = \"serde\", derive(Deserialize))]\nenum E<S = String> { A(S) }\nfn g() -> i32 { 1 + 2 }\n#[pm] fn f() -> impl Iterator<Item = u8> { 0..1 }\nfn g() { 1 + 2 }\n#[pm] fn h() -> Box<dyn Fn() -> u8> { f(1 + 2) }\nfn g() { 1 + 2 }\n";
+    assert_eq!(
+        squeeze_with(Lang::Rust, src, TIGHT),
+        "#[cfg_attr(feature = \"serde\", derive(Deserialize))]\nenum E<S = String> { A(S) }\nfn g()->i32{1+2}\n#[pm] fn f() -> impl Iterator<Item = u8> { 0..1 }\nfn g(){1+2}\n#[pm] fn h() -> Box<dyn Fn() -> u8> { f(1 + 2) }\nfn g(){1+2}\n"
+    );
+    // An assignment after a generic type still ends only at its `;`.
+    let src = "#[pm] const C: Vec<fn() -> u8> = { v() } + 2;\nconst D: i32 = 1 + 2;\n";
+    assert_eq!(
+        squeeze_with(Lang::Rust, src, TIGHT),
+        "#[pm] const C: Vec<fn() -> u8> = { v() } + 2;\nconst D:i32=1+2;\n"
+    );
+}
+
+#[test]
 fn bom_does_not_hide_shebang_or_frontmatter() {
     let src = "\u{feff}#!/usr/bin/env run /*\nfn main() {}\n// */\n";
     assert_eq!(rs(src), "\u{feff}#!/usr/bin/env run /*\nfn main() {}\n");

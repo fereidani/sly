@@ -132,13 +132,19 @@ pub fn macro_scope(src: &[u8]) -> Result<Scope, usize> {
 /// The item a macro reads, followed bracket by bracket to find its end:
 /// a `;` or a closing `}` outside brackets, or the closer of the
 /// enclosing item. After a `=` outside brackets, as in `const X: T = {
-/// .. };`, only the `;` ends it.
+/// .. };`, only the `;` ends it; a `=` inside angle brackets, as in
+/// `enum E<S = String>` or `Iterator<Item = u8>`, does not count.
 #[derive(Debug, Default)]
 pub struct Item {
     active: bool,
     inner: bool,
     assigned: bool,
     depth: usize,
+    /// Angle brackets open outside other brackets before any assignment.
+    /// Before the `=` of an item, `<` and `>` only come from generics,
+    /// paths, and the `->` of function types; comparisons and shifts in
+    /// const generic arguments sit inside braces.
+    angles: usize,
 }
 
 impl Item {
@@ -153,15 +159,26 @@ impl Item {
             inner: matches!(scope, Scope::Inner),
             assigned: false,
             depth: 0,
+            angles: 0,
         };
     }
 
-    /// Feeds one code byte. Returns true if it ends the item.
-    pub const fn ends(&mut self, b: u8) -> bool {
+    /// Feeds one code byte, with the byte just before it if that was
+    /// punctuation too. Returns true if it ends the item.
+    pub const fn ends(&mut self, b: u8, prev: Option<u8>) -> bool {
         if !self.active {
             return false;
         }
+        let header = self.depth == 0 && !self.assigned;
         let end = match b {
+            b'<' if header => {
+                self.angles = self.angles.saturating_add(1);
+                false
+            }
+            b'>' if header && !matches!(prev, Some(b'-')) => {
+                self.angles = self.angles.saturating_sub(1);
+                false
+            }
             b'(' | b'[' | b'{' => {
                 self.depth = self.depth.saturating_add(1);
                 false
@@ -175,7 +192,7 @@ impl Item {
             },
             b';' => self.depth == 0 && !self.inner,
             b'=' => {
-                self.assigned |= self.depth == 0;
+                self.assigned |= self.depth == 0 && self.angles == 0;
                 false
             }
             _ => false,

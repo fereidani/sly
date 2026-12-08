@@ -133,6 +133,7 @@ impl Rust<'_, '_, '_> {
     /// that end an item an attribute macro reads, and the `#` that starts
     /// an attribute.
     fn punct(&mut self) {
+        let mut prev = None;
         for i in 0..self.cur.remaining() {
             let Some(b) = self.cur.peek() else {
                 break;
@@ -145,10 +146,11 @@ impl Rust<'_, '_, '_> {
                 self.attributes(self.cur.pos());
             }
             self.cur.bump(1);
-            if self.item.ends(b) {
+            if self.item.ends(b, prev) {
                 self.flush();
                 self.emit.hold_spacing(false);
             }
+            prev = Some(b);
         }
     }
 
