@@ -403,7 +403,8 @@ const INFO: [Info; 80] = [
         .lone_cr_blank(),
     info(Lang::Shell, "shell", Join::Never)
         .fence("bash")
-        .not_tight(),
+        .not_tight()
+        .lone_cr_blank(),
     info(Lang::Json, "json", Join::Brackets),
     info(Lang::Toml, "toml", Join::Brackets),
     info(Lang::Yaml, "yaml", Join::Never).not_tight(),

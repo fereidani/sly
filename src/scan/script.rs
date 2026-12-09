@@ -373,7 +373,7 @@ impl<'a> Script<'a, '_, '_> {
             b'<' if next == Some(b'<')
                 && self.declared != Decl::Class
                 && self.heredoc_next()
-                && self.heredoc()? => {}
+                && self.heredoc() => {}
             b if is_word_start(b) => self.word()?,
             b'0'..=b'9' => self.operand(1),
             b'}' if self.dialect == Dialect::Perl => self.close_brace(),
@@ -608,7 +608,7 @@ impl<'a> Script<'a, '_, '_> {
 
     /// `<<ID`, `<<~ID`, `<<-ID` (Ruby) and quoted labels; the body
     /// follows the line. Returns false for a shift.
-    fn heredoc(&mut self) -> Result<bool, Anomaly> {
+    fn heredoc(&mut self) -> bool {
         let rest = self.cur.rest();
         let flag = rest.get(2).copied().filter(|&b| b == b'~' || b == b'-');
         let mut at = 2 + usize::from(flag.is_some());
@@ -634,7 +634,7 @@ impl<'a> Script<'a, '_, '_> {
             )
         });
         let Some(label) = rest.get(from..from + len) else {
-            return Ok(false);
+            return false;
         };
         // Only a quoted label may be empty; the body then ends at the
         // first empty line.
@@ -647,11 +647,11 @@ impl<'a> Script<'a, '_, '_> {
             Indent::None
         };
         if !starts_well || !closes {
-            return Ok(false);
+            return false;
         }
-        self.heredocs.push(label, indent, Closing::Line)?;
+        self.heredocs.push(label, indent, Closing::Line);
         self.operand(from + len + usize::from(quote.is_some()));
-        Ok(true)
+        true
     }
 
     fn word(&mut self) -> Result<(), Anomaly> {

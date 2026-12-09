@@ -108,12 +108,60 @@ fn shell_heredoc_inside_quoted_command_substitution() {
 
 #[test]
 fn shell_heredoc_with_long_label_keeps_its_body() {
-    // A 70-byte label is legal. The body is text: its spaces and its `#`
-    // must survive, whether the file is compressed or copied.
-    let label = "A".repeat(70);
+    // A label of any length is legal, and its body is text.
+    let label = "A".repeat(300);
     let src = format!("cat <<{label}\na   b # x\n{label}\necho d # c\n");
-    let (_, out) = attempt(Lang::Shell, &src, Options::default());
-    assert!(out.contains("a   b # x\n"), "heredoc body changed:\n{out}");
+    let want = format!("cat <<{label}\na   b # x\n{label}\necho d\n");
+    assert_eq!(sh(&src), want);
+}
+
+#[test]
+fn many_heredocs_on_one_line() {
+    let labels = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
+    let mut src = String::from("cat");
+    for label in labels {
+        src.push_str(" <<");
+        src.push_str(label);
+    }
+    let mut want = src.clone();
+    src.push_str(" # c\n");
+    want.push('\n');
+    for label in labels {
+        let body = format!("  {label} # body\n{label}\n");
+        src.push_str(&body);
+        want.push_str(&body);
+    }
+    src.push_str("echo d # c\n");
+    want.push_str("echo d\n");
+    assert_eq!(sh(&src), want);
+}
+
+#[test]
+fn a_lone_carriage_return_is_refused() {
+    // The shell reads a lone CR as a byte of a word, which ends no
+    // command and no comment.
+    let src = "echo a\reb # c\necho z\n";
+    let (outcome, out) = attempt(Lang::Shell, src, Options::default());
+    assert_eq!(out, src);
+    assert!(matches!(outcome, Outcome::Verbatim { .. }));
+    let opts = Options {
+        line_numbers: true,
+        ..Options::default()
+    };
+    let (_, out) = attempt(Lang::Shell, "echo a\recho b\n", opts);
+    assert_eq!(out, "1|echo a\recho b\n");
+}
+
+#[test]
+fn case_in_a_function_body_inside_a_substitution() {
+    // The body after `function NAME` starts a command, so its `case`
+    // pattern does not close the substitution.
+    let src =
+        "x=$(function f { case $1 in a) echo \"a   b\";; esac; }; f a)#c # d\n";
+    assert_eq!(
+        sh(src),
+        "x=$(function f { case $1 in a) echo \"a   b\";; esac; }; f a)#c\n"
+    );
 }
 
 #[test]

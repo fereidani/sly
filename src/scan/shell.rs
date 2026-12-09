@@ -3,9 +3,9 @@
 //! heredoc bodies are copied as they are, and `<<` inside `(( ))` is a
 //! shift, not a heredoc.
 
-use super::heredoc::{MAX_LABEL, Queue};
+use super::heredoc::Queue;
 use crate::{
-    bytes::{is_blank, leading},
+    bytes::{has_lone_cr, is_blank, leading},
     cursor::{
         ByteSet, Closing, Cursor, Indent, Run, byte_set, is_word_byte,
         is_word_start,
@@ -25,6 +25,11 @@ const MAX_DEPTH: usize = 32;
 /// Returns an [`Anomaly`] when the input cannot be compressed safely; the
 /// caller then copies the file unchanged.
 pub fn run(src: &[u8], emit: &mut Emitter<'_>) -> Result<(), Anomaly> {
+    // The shell reads a lone CR as a byte of the word it is in, so it
+    // ends no comment and no command, unlike the breaks seen here.
+    if has_lone_cr(src) {
+        return Err(Anomaly::AmbiguousComment);
+    }
     let mut shell = Shell {
         cur: Cursor::new(src),
         emit,
@@ -273,7 +278,6 @@ fn opener(rest: &[u8], docs: &mut Queue) -> Result<Option<usize>, Anomaly> {
     let tabs = rest.get(2) == Some(&b'-');
     let mut i = 2 + usize::from(tabs);
     i += leading(rest.get(i..).unwrap_or_default(), is_blank);
-    let mut label = Stack::<u8, MAX_LABEL>::new(0);
     let mut quoted = false;
     let mut quote = None;
     let mut escaped = false;
@@ -301,17 +305,18 @@ fn opener(rest: &[u8], docs: &mut Queue) -> Result<Option<usize>, Anomaly> {
             if b == b'\n' {
                 return Err(Anomaly::Unclosed);
             }
-            label.push(b)?;
+            docs.label_byte(b);
         }
         i += 1;
     }
     // An unquoted empty label is a syntax error, not a heredoc.
-    if quote.is_some() || escaped || (label.is_empty() && !quoted) {
+    if quote.is_some() || escaped || (docs.label_is_empty() && !quoted) {
+        docs.discard();
         return Ok(None);
     }
     let indent = if tabs { Indent::Tabs } else { Indent::None };
     let closing = closing(rest.get(i..).unwrap_or_default());
-    docs.push(label.drain(), indent, closing)?;
+    docs.queue(indent, closing);
     // The CR that ends the line is the last byte of the label.
     Ok(Some(i + usize::from(closing == Closing::CarriageFeed)))
 }
@@ -333,9 +338,6 @@ const fn opens_word(prev: u8) -> bool {
 const fn closing(after: &[u8]) -> Closing {
     match after {
         [b'\r', b'\n', ..] => Closing::CarriageFeed,
-        // A file with lone CR line breaks has no shell lines at all; its
-        // heredocs close at the line breaks the rest of the scan sees.
-        [b'\r', ..] => Closing::Line,
         _ => Closing::Feed,
     }
 }
@@ -405,7 +407,7 @@ enum Frame {
 }
 
 /// State shared by the frames of one quoted construct.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Shared {
     /// Heredocs opened inside `$(...)`, waiting for the end of the line.
     heredocs: Queue,
@@ -414,6 +416,9 @@ struct Shared {
     /// True where a word would start a command, so that `case` and `esac`
     /// are keywords there.
     command: bool,
+    /// The next word names a function after `function`; its body starts
+    /// a command.
+    name_next: bool,
 }
 
 /// Skips a quoted string or `${...}` at the cursor: `'...'`, `$'...'`,
@@ -449,6 +454,7 @@ fn skip_frames(
         heredocs: Queue::default(),
         glued: usize::MAX,
         command,
+        name_next: false,
     };
     stack::skip_frames::<_, MAX_DEPTH>(cur, first, |cur, frame| {
         step(cur, frame, &mut shared)
@@ -593,7 +599,7 @@ fn code_step(
         return Ok(stay_if(cur.skip_delimited(b'(')));
     }
     if start && is_word_start(b) {
-        word(cur, cases, &mut shared.command);
+        word(cur, cases, shared);
         return Ok(Step::Stay);
     }
     let prev = cur.prev();
@@ -636,18 +642,22 @@ fn code_step(
 }
 
 /// Skips a word at the start of a word; `case` and `esac` in command
-/// position open and close a `case` command.
-fn word(cur: &mut Cursor<'_>, cases: &mut u32, command: &mut bool) {
+/// position open and close a `case` command, and the body after the name
+/// that follows `function` starts a command.
+fn word(cur: &mut Cursor<'_>, cases: &mut u32, shared: &mut Shared) {
     let len = leading(cur.rest(), is_word_byte);
     let word = cur.rest().get(..len).unwrap_or_default();
-    if *command {
+    let command = shared.command && !shared.name_next;
+    if command {
         match word {
             b"case" => *cases = cases.saturating_add(1),
             b"esac" => *cases = cases.saturating_sub(1),
             _ => {}
         }
     }
-    *command = KEEPS_COMMAND.contains(&word);
+    let named = std::mem::take(&mut shared.name_next);
+    shared.name_next = command && word == b"function";
+    shared.command = named || KEEPS_COMMAND.contains(&word);
     cur.bump(len);
 }
 

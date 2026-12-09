@@ -4,79 +4,84 @@
 use crate::{
     cursor::{Closing, Cursor, Indent, heredoc_end},
     emit::Emitter,
-    scan::Anomaly,
-    stack::Stack,
 };
 
-/// Heredocs that may wait on one line.
-const MAX_WAITING: usize = 8;
-
-/// Longest label kept.
-pub const MAX_LABEL: usize = 256;
-
+/// A waiting heredoc; its label ends at `end` in [`Queue::labels`].
 #[derive(Clone, Copy, Debug)]
 struct Doc {
-    label: [u8; MAX_LABEL],
-    len: usize,
+    end: usize,
     indent: Indent,
     closing: Closing,
 }
 
-impl Doc {
-    const EMPTY: Self = Self {
-        label: [0; MAX_LABEL],
-        len: 0,
-        indent: Indent::None,
-        closing: Closing::Line,
-    };
-}
-
-/// Heredocs opened on the current line, in order.
-#[derive(Clone, Copy, Debug)]
+/// Heredocs opened on the current line, in order. Any number may wait,
+/// with labels of any length; nothing is allocated until the first.
+#[derive(Clone, Debug, Default)]
 pub struct Queue {
-    docs: Stack<Doc, MAX_WAITING>,
-}
-
-impl Default for Queue {
-    fn default() -> Self {
-        Self {
-            docs: Stack::new(Doc::EMPTY),
-        }
-    }
+    /// The labels of the waiting heredocs back to back, then the label
+    /// being read, if any.
+    labels: Vec<u8>,
+    docs: Vec<Doc>,
 }
 
 impl Queue {
     /// Queues a heredoc whose closing line holds `label` followed as
     /// `closing` allows. An empty label ends the body at the first empty
     /// line.
-    ///
-    /// # Errors
-    ///
-    /// [`Anomaly::TooDeep`] if the label is too long or too many heredocs
-    /// wait on one line; the body cannot be told from code then.
-    pub fn push(
-        &mut self,
-        label: &[u8],
-        indent: Indent,
-        closing: Closing,
-    ) -> Result<(), Anomaly> {
-        let mut doc = Doc {
-            len: label.len(),
+    pub fn push(&mut self, label: &[u8], indent: Indent, closing: Closing) {
+        self.labels.extend_from_slice(label);
+        self.queue(indent, closing);
+    }
+
+    /// Appends `b` to the label being read, which [`Queue::queue`] then
+    /// queues and [`Queue::discard`] drops.
+    pub fn label_byte(&mut self, b: u8) {
+        self.labels.push(b);
+    }
+
+    /// True if the label being read holds no byte yet.
+    pub fn label_is_empty(&self) -> bool {
+        self.labels.len() == self.queued_end()
+    }
+
+    /// Queues a heredoc whose label is the one being read, as
+    /// [`Queue::push`] does.
+    pub fn queue(&mut self, indent: Indent, closing: Closing) {
+        self.docs.push(Doc {
+            end: self.labels.len(),
             indent,
             closing,
-            ..Doc::EMPTY
-        };
-        let slot = doc.label.get_mut(..label.len()).ok_or(Anomaly::TooDeep)?;
-        slot.copy_from_slice(label);
-        self.docs.push(doc)
+        });
+    }
+
+    /// Drops the label being read.
+    pub fn discard(&mut self) {
+        self.labels.truncate(self.queued_end());
+    }
+
+    /// Where the labels of the queued heredocs end.
+    fn queued_end(&self) -> usize {
+        self.docs.last().map_or(0, |doc| doc.end)
+    }
+
+    /// The label of each queued heredoc, in order.
+    fn labeled(&self) -> impl Iterator<Item = (&[u8], Doc)> {
+        let starts = std::iter::once(0).chain(self.docs.iter().map(|d| d.end));
+        starts.zip(&self.docs).map(|(start, &doc)| {
+            (self.labels.get(start..doc.end).unwrap_or_default(), doc)
+        })
+    }
+
+    fn clear(&mut self) {
+        self.labels.clear();
+        self.docs.clear();
     }
 
     /// At the start of the line after the operators, copies each waiting
     /// body through its closing label. A body that never closes runs to
     /// the end, as the shells and interpreters read it.
     pub fn bodies(&mut self, cur: &mut Cursor<'_>, emit: &mut Emitter<'_>) {
-        for doc in self.docs.drain() {
-            let label = doc.label.get(..doc.len).unwrap_or_default();
+        for (label, doc) in self.labeled() {
             let start = cur.pos();
             let end = heredoc_end(cur.rest(), label, doc.indent, doc.closing)
                 .map_or_else(|| cur.src_len(), |n| start + n);
@@ -93,13 +98,13 @@ impl Queue {
                 emit.newline();
             }
         }
+        self.clear();
     }
 
     /// Like [`Queue::bodies`], but only moves `cur` past the bodies.
     /// Returns false if one never closes.
     pub fn skip(&mut self, cur: &mut Cursor<'_>) -> bool {
-        for doc in self.docs.drain() {
-            let label = doc.label.get(..doc.len).unwrap_or_default();
+        let closed = self.labeled().all(|(label, doc)| {
             let Some(end) =
                 heredoc_end(cur.rest(), label, doc.indent, doc.closing)
             else {
@@ -107,7 +112,9 @@ impl Queue {
             };
             cur.bump(end);
             cur.eat_line_break(true);
-        }
-        true
+            true
+        });
+        self.clear();
+        closed
     }
 }

@@ -154,12 +154,11 @@ fn kept_pod_is_exact() {
 
 #[test]
 fn perl_heredoc_with_long_label_keeps_its_body() {
-    // Same as the shell case: a label longer than the fixed buffer must
-    // not turn the body into code.
-    let label = "A".repeat(70);
+    // A label of any length is legal, and its body is text.
+    let label = "A".repeat(300);
     let src = format!("print <<{label};\na   b # x\n{label}\nprint 1; # c\n");
-    let (_, out) = attempt(Lang::Perl, &src, Options::default());
-    assert!(out.contains("a   b # x\n"), "heredoc body changed:\n{out}");
+    let want = format!("print <<{label};\na   b # x\n{label}\nprint 1;\n");
+    assert_eq!(squeeze(Lang::Perl, &src), want);
 }
 
 #[test]
