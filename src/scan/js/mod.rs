@@ -179,6 +179,7 @@ pub fn run(
         fresh: true,
         chunk: 0,
         specifier: false,
+        case: None,
     }
     .scan()
 }
@@ -200,6 +201,8 @@ struct Js<'a, 'e, 'o> {
     /// The last word was `from`, or `import` starting a statement, so a
     /// string here names a module.
     specifier: bool,
+    /// Depth of the stack at a `case` whose `:` has not come yet.
+    case: Option<usize>,
 }
 
 impl<'a, 'o> Lexer<'a, 'o> for Js<'a, '_, 'o> {
@@ -526,6 +529,11 @@ impl Js<'_, '_, '_> {
         if word != b"async" || !self.word_follows(b"function") {
             self.prev = keyword(word);
         }
+        if word == b"case"
+            && matches!(self.stack.top(), Some(Frame::Brace(Brace::Block)))
+        {
+            self.case = Some(self.stack.len());
+        }
         if self.level().types {
             self.type_word(word);
         }
@@ -623,6 +631,11 @@ impl Js<'_, '_, '_> {
         {
             level.ternary -= 1;
             return Prev::Operator;
+        }
+        // `case (x):` ends a clause; it starts no return type.
+        if self.case == Some(self.stack.len()) {
+            self.case = None;
+            return Prev::Colon;
         }
         if self.last_byte() == Some(b')') {
             self.begin_type(true);

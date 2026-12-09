@@ -287,3 +287,17 @@ fn modules_read_html_comment_markers_as_code() {
     assert_eq!(out, src);
     assert_eq!(Lang::from_extension("mjs"), Some(Lang::JsModule));
 }
+
+#[test]
+fn parenthesized_case_colon_starts_no_type() {
+    let src = "switch(x){case(1):a / c / d;break;case f(2):{ a / c / d }\ncase 3: b / c / d}\nq = a / c / d;\n";
+    let out = "switch(x){case(1):a/c/d;break;case f(2):{a/c/d}\ncase 3:b/c/d}\nq=a/c/d;\n";
+    for lang in [Lang::Js, Lang::JsModule, Lang::Ts, Lang::Tsx] {
+        assert_eq!(squeeze_with(lang, src, TIGHT), out, "{lang:?}");
+    }
+    let ts = "class A { case: number = 1 / 2 / 3 }\nconst f = (a): T => a / 2 / 3;\n";
+    assert_eq!(
+        squeeze_with(Lang::Ts, ts, TIGHT),
+        "class A{case:number=1/2/3}\nconst f=(a):T=>a/2/3;\n"
+    );
+}
