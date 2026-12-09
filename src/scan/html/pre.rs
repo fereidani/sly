@@ -63,10 +63,10 @@ impl Pre {
     fn step(&mut self, s: &[u8]) -> Option<Step> {
         let len = match s {
             [b'<', b'!', b'-', b'-', ..] => self.comment(s)?,
-            [b'<', b'!' | b'?', ..] if self.dialect == Dialect::Html => {
-                memchr(b'>', s)? + 1
-            }
-            [b'<', b'!' | b'?', ..] => return None,
+            // Vue reads a declaration or processing instruction to the
+            // next `>`; Svelte reads `<!x>` as an element, which the end
+            // tag closes too, and rejects `<?x>`.
+            [b'<', b'!' | b'?', ..] => memchr(b'>', s)? + 1,
             [b'<', b'/', c, ..] if c.is_ascii_alphabetic() => {
                 return self.end_tag(s);
             }

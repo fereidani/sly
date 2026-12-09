@@ -347,7 +347,9 @@ impl<'o> Emitter<'o> {
         } else {
             Class::Word
         };
-        self.line_start = last == b'\n';
+        // A CR that ends the text is lone, as the line count reads it.
+        self.line_start =
+            last == b'\n' || (last == b'\r' && self.style.lexis.cr_breaks);
     }
 
     /// Text that is the program's output rather than code, such as PHP
@@ -611,6 +613,15 @@ impl<'o> Emitter<'o> {
         {
             self.out.push(b'\n');
             if blank {
+                // The blank line stands for the dropped line above the
+                // next code.
+                if self.style.options.line_numbers {
+                    push_decimal(
+                        self.out,
+                        u64::from(self.line.saturating_sub(1)),
+                    );
+                    self.out.push(b'|');
+                }
                 self.out.push(b'\n');
             }
             self.line_start = true;

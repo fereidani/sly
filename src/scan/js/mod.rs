@@ -14,10 +14,10 @@ mod types;
 use memchr::{memchr3, memchr3_iter};
 
 use crate::{
-    bytes::{leading, trim_start},
+    bytes::{is_blank, leading, trim_end, trim_start},
     cursor::{Cursor, Run, is_ident_byte, is_word_start, regex_len},
     emit::{Emitter, Gap, Kind},
-    scan::{Anomaly, Lexer},
+    scan::{Anomaly, Lexer, is_doc_comment},
     stack::Stack,
 };
 
@@ -527,7 +527,7 @@ impl Js<'_, '_, '_> {
         // `async` before `function` on its line leaves the context to
         // `function`.
         if word != b"async" || !self.word_follows(b"function") {
-            self.prev = keyword(word);
+            self.prev = self.contextual(word).unwrap_or_else(|| keyword(word));
         }
         if word == b"case"
             && matches!(self.stack.top(), Some(Frame::Brace(Brace::Block)))
@@ -537,6 +537,34 @@ impl Js<'_, '_, '_> {
         if self.level().types {
             self.type_word(word);
         }
+    }
+
+    /// What may follow `word` where that depends on its context: `of`
+    /// takes an expression only after the binding in a `for` head, and
+    /// `as` and `satisfies` are TypeScript operators only after an
+    /// operand on the same line. Elsewhere they are names.
+    fn contextual(&self, word: &[u8]) -> Option<Prev> {
+        let keyword = match word {
+            b"of" => {
+                matches!(self.stack.top(), Some(Frame::Paren { control: true }))
+                    && matches!(self.prev, Prev::Operand | Prev::Semi)
+            }
+            b"as" | b"satisfies" => {
+                self.dialect.typescript()
+                    && self.prev == Prev::Operand
+                    && !self.line_break_before(word.len())
+            }
+            _ => return None,
+        };
+        Some(if keyword { Prev::KwExpr } else { Prev::Operand })
+    }
+
+    /// True if a line break comes right before the word of `len` bytes
+    /// that ends at the cursor, blanks aside.
+    fn line_break_before(&self, len: usize) -> bool {
+        let start = self.cur.pos().saturating_sub(len);
+        let before = trim_end(self.cur.slice(0, start), is_blank);
+        matches!(before.last(), Some(b'\n' | b'\r'))
     }
 
     /// Skips identifier bytes and `also`. Non-ASCII bytes are taken as
@@ -723,8 +751,7 @@ const fn keyword(word: &[u8]) -> Prev {
     match word {
         b"return" | b"yield" => Prev::Return,
         b"typeof" | b"instanceof" | b"in" | b"new" | b"delete" | b"void"
-        | b"throw" | b"case" | b"await" | b"extends" | b"as" | b"satisfies"
-        | b"of" => Prev::KwExpr,
+        | b"throw" | b"case" | b"await" | b"extends" => Prev::KwExpr,
         b"default" => Prev::Default,
         b"else" | b"do" | b"try" | b"finally" => Prev::KwBlock,
         b"if" | b"while" | b"for" | b"with" => Prev::KwControl,
@@ -753,7 +780,7 @@ fn classify(text: &[u8]) -> Kind {
         || block && webpack_magic(body);
     if triple_slash || tool || memchr::memmem::find(text, b"@jsx").is_some() {
         Kind::Directive
-    } else if text.starts_with(b"/**") && text != b"/**/" {
+    } else if text.starts_with(b"/*") && is_doc_comment(text) {
         Kind::Doc
     } else {
         Kind::Plain

@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{TIGHT, attempt, squeeze, squeeze_with};
+use common::{DOCS, TIGHT, attempt, squeeze, squeeze_with};
 use sly::{Anomaly, Lang, Options, Outcome};
 
 fn js(src: &str) -> String {
@@ -299,5 +299,39 @@ fn parenthesized_case_colon_starts_no_type() {
     assert_eq!(
         squeeze_with(Lang::Ts, ts, TIGHT),
         "class A{case:number=1/2/3}\nconst f=(a):T=>a/2/3;\n"
+    );
+}
+
+#[test]
+fn of_as_and_satisfies_are_names_outside_their_syntax() {
+    let src = "q = 1; of / 2; // c\nfor (let i = of / 2; i < 1; i++) {} // d\n";
+    assert_eq!(
+        squeeze(Lang::Js, src),
+        "q = 1; of / 2;\nfor (let i = of / 2; i < 1; i++) {}\n"
+    );
+    assert_eq!(
+        squeeze_with(Lang::Js, "q = 1; of / 2; // c\n", TIGHT),
+        "q=1;of/2;\n"
+    );
+    let src =
+        "x = 1; as / 2; // c\nsatisfies / 2 // d\ny = z as {a: 1}; // e\n";
+    assert_eq!(
+        squeeze(Lang::Ts, src),
+        "x = 1; as / 2;\nsatisfies / 2\ny = z as {a: 1};\n"
+    );
+    let src = "for (const {a} of /x/g[Symbol.matchAll](s)) f(a); // c\n";
+    assert_eq!(
+        squeeze(Lang::Js, src),
+        "for (const {a} of /x/g[Symbol.matchAll](s)) f(a);\n"
+    );
+}
+
+#[test]
+fn block_documentation_follows_the_shared_rule() {
+    // `/*!` banners are documentation; `/***` separators are not.
+    let src = "/******/\nvar a = 1;\n/*! MIT */\nvar b = 2;\n/** doc */\nfunction f() {}\n";
+    assert_eq!(
+        squeeze_with(Lang::Js, src, DOCS),
+        "var a = 1;\n/*! MIT */\nvar b = 2;\n/** doc */\nfunction f() {}\n"
     );
 }

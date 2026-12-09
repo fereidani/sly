@@ -214,14 +214,15 @@ impl Go<'_, '_, '_> {
         before.is_empty() || before == BOM || before.ends_with(b"\n")
     }
 
-    /// True for a group of `//` lines at column zero right above a
-    /// top-level declaration, which is how godoc finds documentation.
+    /// True for a group of `//` or `/* */` comments starting at column
+    /// zero right above a top-level declaration, which is how godoc finds
+    /// documentation.
     fn is_doc(&mut self, start: usize) -> bool {
         if start < self.doc_until {
             return true;
         }
-        if !self.column_zero(start) || self.cur.slice(start, start + 2) != b"//"
-        {
+        let comment = matches!(self.cur.slice(start, start + 2), b"//" | b"/*");
+        if !self.column_zero(start) || !comment {
             return false;
         }
         match next_after_group(self.cur) {

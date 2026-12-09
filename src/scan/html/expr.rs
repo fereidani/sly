@@ -157,12 +157,11 @@ const fn starts_operand(prev: u8) -> bool {
 /// a `/` after `return` opens a regular expression. A word after `.` is
 /// a property name.
 fn ends_with_keyword(code: &[u8]) -> bool {
-    const KEYWORDS: [&[u8]; 14] = [
+    const KEYWORDS: [&[u8]; 13] = [
         b"return",
         b"typeof",
         b"instanceof",
         b"in",
-        b"of",
         b"new",
         b"delete",
         b"void",

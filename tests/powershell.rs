@@ -241,3 +241,26 @@ fn hash_after_a_number_or_variable_opening_a_pipeline_is_a_comment() {
         "Write-Output 42# arg\nfoo $a#b\nWrite-Output `\n $y#z\nfoo |\n$q#r\n"
     );
 }
+
+#[test]
+fn stop_parsing_passes_the_line_on_as_written() {
+    let src = "icacls x --% /grant \"a | b\" # not a comment | Out-Null # c\ncmd --% a  #b && echo z # d\n";
+    assert_eq!(
+        squeeze(Lang::PowerShell, src),
+        "icacls x --% /grant \"a | b\" # not a comment | Out-Null\ncmd --% a  #b && echo z\n"
+    );
+}
+
+#[test]
+fn glued_comment_after_an_expression_statement() {
+    // A statement that opens with a variable or a number is read in
+    // expression mode, where a variable or a number ends before `#`.
+    let src = "$a=1#c\n$x -ne $y# c\n$i++# c\n$a -= 2#c\nfoo; $v = 1#c\n";
+    assert_eq!(
+        squeeze(Lang::PowerShell, src),
+        "$a=1\n$x -ne $y\n$i++\n$a -= 2\nfoo; $v = 1\n"
+    );
+    let src =
+        "Write-Output 42# x\n$a = foo $b#c\n@{a=1#c}\nWrite-Output $a#b\n";
+    assert_eq!(squeeze(Lang::PowerShell, src), src);
+}

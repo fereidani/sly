@@ -73,3 +73,17 @@ fn line_break_after_a_float_point_stays() {
         "package p\nv := f(1.\n)\nw := g(x. y)\n"
     );
 }
+
+#[test]
+fn a_kept_blank_line_has_a_number() {
+    let src =
+        "package p\nf :: proc() {\n\tif x {\n\t}\n\t// e\n\telse {\n\t}\n}\n";
+    let opts = Options {
+        line_numbers: true,
+        ..Options::default()
+    };
+    assert_eq!(
+        squeeze_with(Lang::Odin, src, opts),
+        "1|package p\n2|f :: proc() {\n3|if x {\n4|}\n5|\n6|else {\n7|}\n8|}\n"
+    );
+}

@@ -274,3 +274,12 @@ fn raw_strings_only_where_cpp_reads_them() {
     assert_eq!(squeeze(Lang::Cpp, src), src);
     assert_eq!(squeeze(Lang::ObjC, src), src);
 }
+
+#[test]
+fn fallthrough_markers_match_anywhere_in_the_comment() {
+    let src = "case 1: f(); /* nothing left, fall through */\ncase 2: g(); /* fall-thru */\ncase 3: h(); // FALLS THROUGH.\ncase 4: i(); // falls\n";
+    assert_eq!(
+        c(src),
+        "case 1: f(); /* nothing left, fall through */\ncase 2: g(); /* fall-thru */\ncase 3: h(); // FALLS THROUGH.\ncase 4: i();\n"
+    );
+}

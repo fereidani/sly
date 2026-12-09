@@ -8,7 +8,7 @@
 //! A comment becomes one space, exactly as in translation phase 3, so a
 //! comment that spans lines never ends a directive early.
 
-use memchr::{memchr, memchr_iter, memchr2, memmem, memrchr};
+use memchr::{memchr, memchr_iter, memchr2, memchr2_iter, memmem, memrchr};
 
 use crate::{
     bytes::{is_blank, leading, trim_end, trim_start},
@@ -614,36 +614,30 @@ fn foreign(src: &[u8]) -> bool {
 /// Comments GCC's `-Wimplicit-fallthrough` honors, and clang-tidy
 /// `NOLINT` markers.
 fn is_directive(text: &[u8]) -> bool {
-    let body = text
-        .strip_prefix(b"//")
-        .or_else(|| text.strip_prefix(b"/*"))
-        .unwrap_or(text);
-    let body = body.strip_suffix(b"*/").unwrap_or(body);
-    let body = trim_marker(body);
-    let fallthrough = [
-        &b"fallthrough"[..],
-        b"fall through",
-        b"fall-through",
-        b"fallthru",
-        b"falls through",
-        b"intentional fallthrough",
-        b"intentionally fall through",
-        b"else fallthrough",
-        b"lint -fallthrough",
-    ]
-    .iter()
-    .any(|p| {
-        body.get(..p.len())
-            .is_some_and(|h| h.eq_ignore_ascii_case(p))
-    });
-    fallthrough || memmem::find(text, b"NOLINT").is_some()
+    marks_fallthrough(text) || memmem::find(text, b"NOLINT").is_some()
 }
 
-/// Strips the spaces and punctuation GCC allows around a fallthrough
-/// marker.
-fn trim_marker(s: &[u8]) -> &[u8] {
-    let junk = |b: u8| matches!(b, b' ' | b'\t' | b'.' | b'!' | b'-' | b'@');
-    trim_end(trim_start(s, junk), junk)
+/// True if `text` holds a fallthrough marker anywhere, as GCC reads one
+/// at `-Wimplicit-fallthrough=2`: `fall`, an optional `s`, spaces, tabs
+/// or dashes, then `thru` or `through`, in any case. The stricter
+/// default level accepts only some of these.
+fn marks_fallthrough(text: &[u8]) -> bool {
+    let starts = |s: &[u8], p: &[u8]| {
+        s.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p))
+    };
+    memchr2_iter(b'f', b'F', text).any(|i| {
+        let rest = text.get(i..).unwrap_or_default();
+        let Some(after) = rest.get(4..).filter(|_| starts(rest, b"fall"))
+        else {
+            return false;
+        };
+        let after = after
+            .strip_prefix(b"s")
+            .or_else(|| after.strip_prefix(b"S"))
+            .unwrap_or(after);
+        let after = trim_start(after, |b| matches!(b, b' ' | b'\t' | b'-'));
+        starts(after, b"thru") || starts(after, b"through")
+    })
 }
 
 /// Length of a splice at the start of `rest`: a backslash, optional

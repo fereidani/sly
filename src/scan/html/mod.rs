@@ -397,6 +397,16 @@ impl Scanner<'_, '_, '_, '_> {
                         && (value || b != b'=')
                         && !(braces && b == b'{')
                 });
+                // A name ends before the `/` of `/>`, as in
+                // `<textarea readonly/>`; an unquoted value keeps it,
+                // except in Svelte.
+                if (!value || braces)
+                    && self.cur.at(b">")
+                    && self.cur.since(start).len() > 1
+                    && self.cur.prev() == Some(b'/')
+                {
+                    self.cur.set(self.cur.pos() - 1);
+                }
                 let text = self.cur.since(start);
                 self.emit.code(text);
                 self.attribute(text, value);
@@ -771,13 +781,17 @@ fn embedded(name: &[u8], attr: Attr, value: &[u8], body: Body) -> Body {
 }
 
 /// Conditional comments and server-side includes are read by browsers
-/// and servers, and Svelte reads `svelte-ignore` comments. A Svelte
-/// `@component` comment documents the component.
+/// and servers, linters and formatters read their switches, and Svelte
+/// reads `svelte-ignore` comments. A Svelte `@component` comment
+/// documents the component.
 fn comment_kind(text: &[u8], dialect: Dialect) -> Kind {
     let body = text.get(4..).unwrap_or_default().trim_ascii_start();
     let directive = [b"<!--[if".as_slice(), b"<!--<![endif]", b"<!--#"]
         .iter()
-        .any(|p| text.starts_with(p));
+        .any(|p| text.starts_with(p))
+        || [b"eslint-".as_slice(), b"prettier-ignore", b"biome-ignore"]
+            .iter()
+            .any(|p| body.starts_with(p));
     let svelte = dialect == Dialect::Svelte;
     if directive || (svelte && body.starts_with(b"svelte-ignore")) {
         Kind::Directive

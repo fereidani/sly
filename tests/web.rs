@@ -183,3 +183,44 @@ fn svelte_string_continued_across_crlf() {
     let src = "<p>{\"a\\\r\nb\"}</p>\n";
     assert_eq!(squeeze(Lang::Svelte, src), src);
 }
+
+#[test]
+fn self_closing_slash_ends_an_attribute_name() {
+    // `<textarea readonly/>` closes the element in Vue and Svelte, and
+    // Svelte ends an unquoted value at `/>` too.
+    let src =
+        "<template>\n<textarea readonly/>\n<!-- c -->\n<p>x</p>\n</template>\n";
+    assert_eq!(
+        squeeze(Lang::Vue, src),
+        "<template>\n<textarea readonly/>\n<p>x</p>\n</template>\n"
+    );
+    let src = "<textarea value=a/>\n<!-- c -->\n<p>x</p>\n";
+    assert_eq!(
+        squeeze(Lang::Svelte, src),
+        "<textarea value=a/>\n<p>x</p>\n"
+    );
+}
+
+#[test]
+fn declarations_inside_pre_end_at_their_closing_bracket() {
+    let src =
+        "<template>\n<pre>a <!x> b</pre>\n<!-- c -->\n<p>y</p>\n</template>\n";
+    assert_eq!(
+        squeeze(Lang::Vue, src),
+        "<template>\n<pre>a <!x> b</pre>\n<p>y</p>\n</template>\n"
+    );
+    let src = "<pre>a <?x> b</pre>\n<!-- c -->\n<p>y</p>\n";
+    assert_eq!(
+        squeeze(Lang::Svelte, src),
+        "<pre>a <?x> b</pre>\n<p>y</p>\n"
+    );
+}
+
+#[test]
+fn linter_and_formatter_comments_are_directives() {
+    let src = "<!-- prettier-ignore -->\n<p>x</p>\n<!-- eslint-disable-next-line -->\n<p>y</p>\n<!-- biome-ignore lint: z -->\n<!-- plain -->\n";
+    let want = "<!-- prettier-ignore -->\n<p>x</p>\n<!-- eslint-disable-next-line -->\n<p>y</p>\n<!-- biome-ignore lint: z -->\n";
+    for lang in [Lang::Html, Lang::Vue, Lang::Svelte] {
+        assert_eq!(squeeze(lang, src), want, "{lang:?}");
+    }
+}

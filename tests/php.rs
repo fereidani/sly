@@ -204,3 +204,16 @@ fn heredoc_inside_interpolation_hides_braces() {
     let src = "<?php\n$a = <<<A\n{$f(<<<B\n}\nA\nB)}\nA; // c\n";
     assert_eq!(php(src), "<?php\n$a = <<<A\n{$f(<<<B\n}\nA\nB)}\nA;\n");
 }
+
+#[test]
+fn a_lone_carriage_return_after_a_closing_tag_starts_a_numbered_line() {
+    let src = "<?php $a = 1; ?>\r<p>y</p>\r<?php $b = 2;\r";
+    let opts = Options {
+        line_numbers: true,
+        ..Options::default()
+    };
+    assert_eq!(
+        squeeze_with(Lang::Php, src, opts),
+        "1|<?php $a = 1; ?>\r2|<p>y</p>\n3|<?php $b = 2;\n"
+    );
+}

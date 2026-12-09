@@ -8,14 +8,14 @@
 
 mod literal;
 
-use memchr::{memmem, memrchr2};
+use memchr::{memmem, memrchr2, memrchr3};
 
 use self::literal::{
     quote_at, skip_braced, skip_here_body, skip_here_header, skip_string,
     skip_subexpression,
 };
 use crate::{
-    bytes::{is_blank, leading, trailing, trim_start},
+    bytes::{is_blank, leading, run_len, trailing, trim_start},
     cursor::{ByteSet, Cursor, Run, byte_set, utf8_width},
     emit::{Emitter, Gap, Kind},
     scan::{Anomaly, Lexer, Scan},
@@ -88,6 +88,12 @@ impl<'a, 'o> Scan<'a, 'o> for PowerShell<'a, '_, 'o> {
                 self.glued = true;
             }
             (b'$', Some(b'(')) if self.glued => self.glued_subexpression()?,
+            (b'-', Some(b'-'))
+                if !self.glued && stops_parsing(self.cur.rest()) =>
+            {
+                let end = self.cur.pos() + verbatim_len(self.cur.rest());
+                self.literal_until(end);
+            }
             (b'@', _) => self.at_sign()?,
             _ => {
                 if let Some((quote, n)) = quote_at(self.cur.rest()) {
@@ -221,38 +227,31 @@ impl PowerShell<'_, '_, '_> {
     }
 
     /// True if the token before a glued `#` ends there, so the `#`
-    /// starts a comment: a decimal number or a simple variable that opens
-    /// a pipeline, which the parser reads in expression mode. As a
-    /// command argument, `42#x` or `$a#x` is one token.
+    /// starts a comment: the statement holding it opens with a decimal
+    /// number or a simple variable, which the parser reads in expression
+    /// mode, and holds only more of them and operators, as in `$a=1#c`
+    /// or `$x -ne $y#c`. As a command argument, `42#x` or `$a#x` is one
+    /// token.
     fn ends_before_hash(&self) -> bool {
         let pos = self.cur.pos();
         let line =
             memrchr2(b'\n', b'\r', self.cur.slice(0, pos)).map_or(0, |i| i + 1);
         let head = self.cur.slice(line, pos);
-        let len = trailing(head, |b| !SPECIAL.contains(b));
-        let Some((head, word)) = head.split_at_checked(head.len() - len) else {
-            return false;
-        };
-        let head = match head.strip_suffix(b"$") {
-            Some(rest) => rest,
-            None if word.iter().all(u8::is_ascii_digit) => head,
-            None => return false,
-        };
-        let simple = !word.is_empty()
-            && word.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_');
-        if !simple {
-            return false;
-        }
-        let head = head.trim_ascii_end();
-        match head.last() {
-            Some(b'(' | b';') => {
-                !head.ends_with(b"`(") && !head.ends_with(b"`;")
+        let opener = memrchr3(b'(', b';', b'{', head);
+        let code = match opener {
+            Some(i) => {
+                let before = head.get(..i).unwrap_or_default();
+                let hash_table =
+                    head.get(i) == Some(&b'{') && before.ends_with(b"@");
+                if before.ends_with(b"`") || hash_table {
+                    return false;
+                }
+                head.get(i + 1..).unwrap_or_default()
             }
-            Some(b'{') => !head.ends_with(b"`{") && !head.ends_with(b"@{"),
-            Some(b'=') => is_assignment(head) && self.statement_line(line),
-            None => self.statement_line(line),
-            Some(_) => false,
-        }
+            None => head,
+        };
+        simple_expression(code)
+            && (opener.is_some() || self.statement_line(line))
     }
 
     /// True if the line starting at `line` starts a statement: no code
@@ -392,20 +391,105 @@ impl PowerShell<'_, '_, '_> {
     }
 }
 
-/// True if `head` is a line that assigns to a simple variable, as in
-/// `$n =` or `$n +=`, whose value is a pipeline.
-fn is_assignment(head: &[u8]) -> bool {
-    let target = head.strip_suffix(b"=").unwrap_or_default();
-    let target = match target.last() {
-        Some(b'+' | b'-' | b'*' | b'/' | b'%') => {
-            target.get(..target.len() - 1).unwrap_or_default()
+/// True if `code` is an expression of simple variables such as `$a_1`
+/// and decimal numbers, joined by operators such as `-ne`, `+` or `=`,
+/// that ends with an operand or a postfix `++` or `--`.
+fn simple_expression(code: &[u8]) -> bool {
+    let mut rest = code;
+    let mut operand_next = true;
+    for _ in 0..=code.len() {
+        rest = trim_start(rest, is_blank);
+        if rest.is_empty() {
+            return !operand_next;
         }
-        _ => target,
-    };
-    target.trim_ascii().strip_prefix(b"$").is_some_and(|name| {
-        !name.is_empty()
-            && name.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_')
-    })
+        let len = if operand_next {
+            operand_len(rest)
+        } else {
+            operator_len(rest)
+        };
+        if len == 0 {
+            return false;
+        }
+        let (token, tail) = rest.split_at(len);
+        rest = tail;
+        let postfix = !operand_next && matches!(token, b"++" | b"--");
+        operand_next = !operand_next && !postfix;
+    }
+    false
+}
+
+/// Length of the simple variable or decimal number that starts `code`,
+/// or 0.
+fn operand_len(code: &[u8]) -> usize {
+    let digits = leading(code, |b| b.is_ascii_digit());
+    if digits > 0 {
+        return digits;
+    }
+    let name = run_len(code, 1, |b| b.is_ascii_alphanumeric() || b == b'_');
+    if code.first() == Some(&b'$') && name > 0 {
+        1 + name
+    } else {
+        0
+    }
+}
+
+/// Length of the operator that starts `code`, or 0: a dash and letters
+/// such as `-ne`, an arithmetic operator, an assignment, or `++` and
+/// `--`.
+fn operator_len(code: &[u8]) -> usize {
+    match code {
+        [b'+', b'+', ..]
+        | [b'-', b'-', ..]
+        | [b'+' | b'-' | b'*' | b'/' | b'%', b'=', ..] => 2,
+        [b'-', ..] => 1 + run_len(code, 1, |b| b.is_ascii_alphabetic()),
+        [b'+' | b'*' | b'/' | b'%' | b'=', ..] => 1,
+        _ => 0,
+    }
+}
+
+/// True if `rest` starts with the stop-parsing token `--%`, after which
+/// a native command receives the rest of its line as written.
+fn stops_parsing(rest: &[u8]) -> bool {
+    rest.strip_prefix(b"--%")
+        .is_some_and(|after| after.first().is_none_or(u8::is_ascii_whitespace))
+}
+
+/// Length of the text the stop-parsing token at the start of `rest`
+/// passes on, as the tokenizer reads it: up to the line break, or to a
+/// `|` or `&&` outside double quotes.
+fn verbatim_len(rest: &[u8]) -> usize {
+    let mut quoted = false;
+    let mut i = 0;
+    for _ in 0..rest.len() {
+        let Some(&b) = rest.get(i) else {
+            break;
+        };
+        let quote = double_quote_len(rest.get(i..).unwrap_or_default());
+        if quote > 0 {
+            quoted = !quoted;
+            i += quote;
+            continue;
+        }
+        let ends = matches!(b, b'\n' | b'\r')
+            || (!quoted
+                && (b == b'|'
+                    || (b == b'&' && rest.get(i + 1) == Some(&b'&'))));
+        if ends {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Length of the double quote that starts `rest`, typographic ones
+/// included, or 0.
+const fn double_quote_len(rest: &[u8]) -> usize {
+    match rest {
+        [b'"', ..] => 1,
+        [0xE2, 0x80, 0x9C..=0x9E, ..] => 3,
+        _ => 0,
+    }
 }
 
 /// `#requires`, which the engine checks before running the script, and

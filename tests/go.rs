@@ -133,3 +133,12 @@ fn line_break_after_a_float_point_stays() {
         "package p\nconst (a = 0.\nb = 1_000.\n)\nvar c = (x. y)\n"
     );
 }
+
+#[test]
+fn block_comments_document_declarations() {
+    let src = "package p\n\n/* F does. */\nfunc F() {}\n\n/*\nT is.\n*/\ntype T int\n\n/* loose */\n\nfunc H() {}\n";
+    assert_eq!(
+        squeeze_with(Lang::Go, src, DOCS),
+        "package p\n/* F does. */\nfunc F() {}\n/*\nT is.\n*/\ntype T int\nfunc H() {}\n"
+    );
+}
