@@ -778,6 +778,7 @@ const FILE_NAMES: &[(&str, Lang)] = &[
     ("Dockerfile", Lang::Dockerfile),
     ("dockerfile", Lang::Dockerfile),
     ("Containerfile", Lang::Dockerfile),
+    ("containerfile", Lang::Dockerfile),
     (".emacs", Lang::Elisp),
 ];
 
@@ -964,7 +965,10 @@ pub fn extension(path: &Path) -> Option<&str> {
 /// the last suffix is a known extension or marks another kind of file.
 fn dockerfile_variant(name: &str) -> Option<Lang> {
     let (stem, suffix) = name.split_once('.')?;
-    if !matches!(stem, "Dockerfile" | "Containerfile") {
+    if !["Dockerfile", "Containerfile"]
+        .iter()
+        .any(|s| stem.eq_ignore_ascii_case(s))
+    {
         return None;
     }
     let last = suffix.rsplit('.').next().unwrap_or(suffix);

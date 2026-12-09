@@ -1,5 +1,7 @@
 //! Library entry point: runs the scanner for a language over one file.
 
+use memchr::memchr_iter;
+
 use crate::{
     emit::{Emitter, Style, push_decimal},
     lang::Lang,
@@ -58,24 +60,48 @@ pub fn compress(
         Err(anomaly) => {
             let line = emit.line();
             out.truncate(start);
-            copy_verbatim(src, opts.line_numbers, out);
+            copy_verbatim(src, opts.line_numbers, lang.lexis().cr_breaks, out);
             Outcome::Verbatim { anomaly, line }
         }
     }
 }
 
 /// Copies `src` unchanged. With line numbers every line, blank ones too,
-/// gets its number, and the copy ends with a line break.
-fn copy_verbatim(src: &[u8], line_numbers: bool, out: &mut Vec<u8>) {
+/// gets its number, and the copy ends with a line break. A lone CR starts
+/// a numbered line where `cr_breaks` says the language reads it as a
+/// line break; its bytes stay as they are.
+fn copy_verbatim(
+    src: &[u8],
+    line_numbers: bool,
+    cr_breaks: bool,
+    out: &mut Vec<u8>,
+) {
     if !line_numbers || src.is_empty() {
         out.extend_from_slice(src);
         return;
     }
     let body = src.strip_suffix(b"\n").unwrap_or(src);
-    for (i, line) in body.split(|&b| b == b'\n').enumerate() {
-        push_decimal(out, u64::try_from(i + 1).unwrap_or(u64::MAX));
-        out.push(b'|');
-        out.extend_from_slice(line);
+    let mut number: u64 = 0;
+    for line in body.split(|&b| b == b'\n') {
+        let mut rest = line;
+        for _ in 0..=line.len() {
+            let piece = if cr_breaks {
+                memchr_iter(b'\r', rest)
+                    .find(|&i| i + 1 < rest.len())
+                    .map_or(rest.len(), |i| i + 1)
+            } else {
+                rest.len()
+            };
+            let (head, tail) = rest.split_at(piece);
+            number = number.saturating_add(1);
+            push_decimal(out, number);
+            out.push(b'|');
+            out.extend_from_slice(head);
+            rest = tail;
+            if rest.is_empty() {
+                break;
+            }
+        }
         out.push(b'\n');
     }
 }

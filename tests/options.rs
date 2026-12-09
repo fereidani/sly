@@ -41,6 +41,12 @@ fn verbatim_fallback_is_numbered_too() {
         }
     ));
     assert_eq!(out, "1|a\n2|/* open\n");
+    // A lone CR starts a line where the language reads it as a break.
+    let src = "x = 1\r! c\ry = 2\r";
+    let (_, out) = attempt(Lang::Fortran, src, NUMBERED);
+    assert_eq!(out, "1|x = 1\r2|! c\r3|y = 2\r\n");
+    let (_, out) = attempt(Lang::Go, "a\r\nb\rc /*\n", NUMBERED);
+    assert_eq!(out, "1|a\r\n2|b\rc /*\n");
 }
 
 #[test]
@@ -81,6 +87,11 @@ fn xml_frame_is_not_closed_by_file_content() {
         .filter(|line| *line == b"</file>")
         .count();
     assert_eq!(closers, 1, "content closes the frame");
+    let body = b"</file></file1></file3></file02>\n";
+    let mut out = Vec::new();
+    Format::Xml.wrap("a.rs", Lang::Rust, body, &mut out);
+    assert!(out.starts_with(b"<file2 path="), "{out:?}");
+    assert!(out.ends_with(b"\n</file2>\n"), "{out:?}");
 }
 
 #[test]

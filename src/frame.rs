@@ -84,18 +84,31 @@ impl FromStr for Format {
 struct Tag(usize);
 
 impl Tag {
+    /// The smallest tag whose closing form `body` lacks, found in one
+    /// pass over the `</file` occurrences. With `k` of them, one of the
+    /// first `k + 1` tags is free.
     fn unused_in(body: &[u8]) -> Self {
-        let mut closing = Vec::new();
-        for n in 0..=body.len() {
-            closing.clear();
-            closing.extend_from_slice(b"</");
-            Self(n).write(&mut closing);
-            closing.push(b'>');
-            if memchr::memmem::find(body, &closing).is_none() {
-                return Self(n);
+        let finder = memchr::memmem::Finder::new(b"</file");
+        let mut used = vec![false; body.len() / 7 + 2];
+        for at in finder.find_iter(body) {
+            let rest = body.get(at + 6..).unwrap_or_default();
+            let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+            // Tags are written without leading zeros.
+            if rest.get(digits) != Some(&b'>') || rest.first() == Some(&b'0') {
+                continue;
+            }
+            let n = rest
+                .get(..digits)
+                .unwrap_or_default()
+                .iter()
+                .try_fold(0usize, |n, &d| {
+                    n.checked_mul(10)?.checked_add(usize::from(d - b'0'))
+                });
+            if let Some(slot) = n.and_then(|n| used.get_mut(n)) {
+                *slot = true;
             }
         }
-        Self(body.len() + 1)
+        Self(used.iter().position(|&u| !u).unwrap_or(used.len()))
     }
 
     fn write(self, out: &mut Vec<u8>) {

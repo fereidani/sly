@@ -148,7 +148,7 @@ fn output_file_is_not_read_back() {
     assert!(sly(&dir, &["-o", "out.rs"], None).status.success());
     assert!(sly(&dir, &["-o", "out.rs"], None).status.success());
     let text = fs::read_to_string(dir.join("out.rs")).unwrap();
-    assert!(!text.contains("path=\"out.rs\""));
+    assert!(!text.contains("==> out.rs <=="));
     assert_eq!(text.matches("==> ").count(), 3);
 }
 

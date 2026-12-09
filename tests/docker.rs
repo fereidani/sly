@@ -20,7 +20,10 @@ fn names_select_dockerfile() {
         "Dockerfile",
         "Containerfile",
         "dockerfile",
+        "containerfile",
         "Dockerfile.dev",
+        "dockerfile.prod",
+        "CONTAINERFILE.ci",
     ] {
         assert_eq!(
             Lang::from_file_name(name),
