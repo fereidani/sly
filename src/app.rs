@@ -94,7 +94,8 @@ impl Default for Summary {
 pub fn run(config: &Config) -> Result<Summary> {
     let mut summary = Summary::default();
     // The inputs are known before the output is truncated, so that an
-    // existing output file is never read as an input.
+    // existing output file is never read as an input; it is truncated
+    // only once there is something to write.
     let mut entries = Vec::new();
     config.selection.collect(
         config.output.as_deref(),
@@ -104,12 +105,12 @@ pub fn run(config: &Config) -> Result<Summary> {
     if entries.is_empty() {
         bail!("no matching files");
     }
-    let mut sink = Sink::open(config.output.as_deref())?;
+    let mut sink = Sink::new(config.output.as_deref());
     let workers = thread::available_parallelism()
         .map_or(1, NonZeroUsize::get)
         .min(entries.len());
     Schedule::new(config, &entries, workers).run(&mut sink, &mut summary)?;
-    sink.flush().context("cannot write output")?;
+    sink.flush()?;
     if summary.total() == 0 {
         bail!(
             "no file left to compress ({} binary, {} too large, {} generated, \
@@ -319,7 +320,7 @@ impl<'r> Schedule<'r> {
         self.entries.get(start..end).unwrap_or_default()
     }
 
-    fn run(&self, sink: &mut Sink, summary: &mut Summary) -> Result<()> {
+    fn run(&self, sink: &mut Sink<'_>, summary: &mut Summary) -> Result<()> {
         let (job_tx, job_rx) = mpsc::channel::<Batch>();
         // Workers share one job queue; the lock is held only while a
         // worker waits for its next batch.
@@ -369,7 +370,7 @@ impl<'r> Schedule<'r> {
         &self,
         jobs: &Sender<Batch>,
         done: &Receiver<Batch>,
-        sink: &mut Sink,
+        sink: &mut Sink<'_>,
         summary: &mut Summary,
     ) -> Result<()> {
         let mut released = 0;
@@ -398,8 +399,7 @@ impl<'r> Schedule<'r> {
                 ring.get_mut(written % self.window).and_then(Option::take)
             {
                 self.record(&mut batch, summary);
-                sink.write_all(&batch.framed)
-                    .context("cannot write output")?;
+                sink.write(&batch.framed)?;
                 written += 1;
                 if released < self.count {
                     batch.index = released;
@@ -440,12 +440,23 @@ fn read(entry: &Entry, max_size: u64, raw: &mut Vec<u8>) -> Result<(), Report> {
     })
 }
 
+/// Reads the file at `path` into `raw`, unless it holds more than
+/// `max_size` bytes, which 0 leaves unlimited.
 fn read_file(path: &Path, max_size: u64, raw: &mut Vec<u8>) -> io::Result<()> {
     let mut file = File::open(path)?;
-    if max_size > 0 && file.metadata()?.len() > max_size {
+    if max_size == 0 {
+        return file.read_to_end(raw).map(|_| ());
+    }
+    if file.metadata()?.len() > max_size {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
-    file.read_to_end(raw).map(|_| ())
+    // A pipe or a device has no length, and a file may grow, so the read
+    // stops one byte past the limit as well.
+    let read = file.take(max_size.saturating_add(1)).read_to_end(raw)?;
+    if read as u64 > max_size {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(())
 }
 
 /// Dependency lockfiles that package managers write.
@@ -499,10 +510,10 @@ fn marks(line: &[u8], marker: &[u8]) -> bool {
 }
 
 /// The text of the string that byte `at` of `line` is in, if an odd
-/// number of double quotes or of backquotes come before it.
+/// number of double, single or back quotes come before it.
 fn string_at(line: &[u8], at: usize) -> Option<&[u8]> {
     let before = line.get(..at)?;
-    let (open, quote) = b"\"`"
+    let (open, quote) = b"\"'`"
         .iter()
         .copied()
         .filter(|&q| !memchr_iter(q, before).count().is_multiple_of(2))
@@ -513,35 +524,55 @@ fn string_at(line: &[u8], at: usize) -> Option<&[u8]> {
 }
 
 /// Where the combined output goes.
-enum Sink {
+enum Sink<'p> {
     Stdout(BufWriter<io::Stdout>),
-    File(BufWriter<File>),
+    /// The output file, created at the first write, so that a run that
+    /// writes nothing leaves an existing file as it was.
+    File {
+        path: &'p Path,
+        writer: Option<BufWriter<File>>,
+    },
 }
 
-impl Sink {
-    /// Creates the output file at `path`, or uses standard output.
-    fn open(path: Option<&Path>) -> Result<Self> {
-        let Some(path) = path else {
-            return Ok(Self::Stdout(BufWriter::new(io::stdout())));
+impl<'p> Sink<'p> {
+    /// Writes to the file at `path`, or to standard output.
+    fn new(path: Option<&'p Path>) -> Self {
+        path.map_or_else(
+            || Self::Stdout(BufWriter::new(io::stdout())),
+            |path| Self::File { path, writer: None },
+        )
+    }
+
+    /// Appends `bytes`, creating the output file first if they are the
+    /// first.
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let written = match self {
+            Self::Stdout(out) => out.write_all(bytes),
+            Self::File { path, writer } => {
+                let out = if let Some(out) = writer {
+                    out
+                } else {
+                    let file = File::create(&path).with_context(|| {
+                        format!("cannot create {}", path.display())
+                    })?;
+                    writer.insert(BufWriter::new(file))
+                };
+                out.write_all(bytes)
+            }
         };
-        let file = File::create(path)
-            .with_context(|| format!("cannot create {}", path.display()))?;
-        Ok(Self::File(BufWriter::new(file)))
-    }
-}
-
-impl Write for Sink {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::Stdout(w) => w.write(buf),
-            Self::File(w) => w.write(buf),
-        }
+        written.context("cannot write output")
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Stdout(w) => w.flush(),
-            Self::File(w) => w.flush(),
-        }
+    fn flush(&mut self) -> Result<()> {
+        let flushed = match self {
+            Self::Stdout(out) => out.flush(),
+            Self::File { writer, .. } => {
+                writer.as_mut().map_or(Ok(()), BufWriter::flush)
+            }
+        };
+        flushed.context("cannot write output")
     }
 }

@@ -4,6 +4,7 @@
 
 use std::{
     fs,
+    io::Read as _,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     thread,
@@ -12,7 +13,10 @@ use std::{
 use anyhow::{Context, Result, bail};
 use ignore::{WalkBuilder, overrides::OverrideBuilder};
 
-use crate::lang::{Lang, extension};
+use crate::{
+    frame::opens_frame,
+    lang::{Lang, extension},
+};
 
 /// Where an input is read from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -261,14 +265,15 @@ fn measure_part(
     }
 }
 
-/// Marks in `gone` the output file `out` where a walk met it, since it is
-/// truncated before any input is read. `ids` holds the identity of each
-/// entry with its index.
+/// Marks in `gone` the output file `out` where a walk met it, if it is
+/// empty or the output of an earlier run, which is not read back. `ids`
+/// holds the identity of each entry with its index.
 ///
 /// # Errors
 ///
-/// Fails if an entry reaches the output file under another name, such as
-/// a hard link, since the output would replace that input.
+/// Fails if an entry is the output file and holds anything else, or
+/// reaches it under another name, such as a hard link, since the output
+/// would replace that input.
 fn mark_output(
     entries: &[Entry],
     ids: &[(FileId, usize)],
@@ -279,20 +284,35 @@ fn mark_output(
     for &(_, i) in ids.iter().filter(|&&(id, _)| id == out_id) {
         let Some(Entry {
             source: Source::File(path),
+            display,
             ..
         }) = entries.get(i)
         else {
             continue;
         };
-        if fs::canonicalize(path).is_ok_and(|p| p == canonical) {
+        let same = fs::canonicalize(path).is_ok_and(|p| p == canonical);
+        if same && earlier_output(path) {
             if let Some(slot) = gone.get_mut(i) {
                 *slot = true;
             }
-        } else if cfg!(unix) {
-            bail!("{} is also the output file", path.display());
+        } else if same || cfg!(unix) {
+            bail!("{display} is also the output file");
         }
     }
     Ok(())
+}
+
+/// Bytes read to recognize an earlier run's output: enough for a header
+/// with a path of the longest length common systems allow.
+const HEADER_PEEK: u64 = 16 << 10;
+
+/// True if the file at `path` is empty or starts like the output of an
+/// earlier run, so writing over it loses no input.
+fn earlier_output(path: &Path) -> bool {
+    let mut head = Vec::new();
+    let read = fs::File::open(path)
+        .and_then(|file| file.take(HEADER_PEEK).read_to_end(&mut head));
+    read.is_ok() && (head.is_empty() || opens_frame(&head))
 }
 
 /// Removes the entries flagged in `gone` and files already listed under

@@ -113,9 +113,10 @@ impl Cli {
     }
 }
 
-/// An extension with or without its leading dot.
+/// An extension with or without its leading dot. Blanks around it, as
+/// after the comma in `rs, go`, are not part of it.
 fn parse_extension(text: &str) -> Result<String, String> {
-    let ext = text.trim_start_matches('.');
+    let ext = text.trim().trim_start_matches('.');
     if ext.is_empty() {
         return Err(format!("missing extension in `{text}`"));
     }
@@ -126,7 +127,7 @@ fn parse_mapping(text: &str) -> Result<(String, Lang), String> {
     let (ext, lang) = text
         .split_once('=')
         .ok_or_else(|| format!("expected EXT=LANG, got `{text}`"))?;
-    Ok((parse_extension(ext)?, lang.parse()?))
+    Ok((parse_extension(ext)?, lang.trim().parse()?))
 }
 
 fn parse_size(text: &str) -> Result<u64, String> {

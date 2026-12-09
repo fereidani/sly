@@ -2,7 +2,7 @@
 
 use std::str::FromStr;
 
-use crate::{emit::push_decimal, lang::Lang};
+use crate::{bytes::leading, emit::push_decimal, lang::Lang};
 
 /// Layout of the combined output.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,6 +60,26 @@ impl Format {
             }
         }
     }
+}
+
+/// True if `text` starts with a file header in any format, as an earlier
+/// run's output does.
+#[must_use]
+pub fn opens_frame(text: &[u8]) -> bool {
+    let mut lines = text.split(|&b| b == b'\n');
+    let first = lines.next().unwrap_or_default();
+    if let Some(rest) = first.strip_prefix(b"==> ") {
+        return rest.ends_with(b" <==");
+    }
+    if first.starts_with(b"## ") {
+        return lines.next().is_some_and(|fence| fence.starts_with(b"```"));
+    }
+    first.strip_prefix(b"<file").is_some_and(|rest| {
+        let digits = leading(rest, |b| b.is_ascii_digit());
+        rest.get(digits..)
+            .is_some_and(|attr| attr.starts_with(b" path=\""))
+            && rest.ends_with(b"\">")
+    })
 }
 
 impl FromStr for Format {
