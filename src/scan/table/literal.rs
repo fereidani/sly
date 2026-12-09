@@ -227,7 +227,7 @@ fn raw_hash(rest: &[u8], t: &Table) -> Result<Found, Anomaly> {
         b"\"\"\""
     } else if body.starts_with(b"\"") {
         b"\""
-    } else if body.starts_with(b"/") && !body.starts_with(b"//") {
+    } else if body.starts_with(b"/") {
         b"/"
     } else {
         return Ok(Found::No);
@@ -845,10 +845,22 @@ fn code(
         .strings
         .iter()
         .enumerate()
-        .find(|(_, s)| !s.counted && opens(s, rest, prev))
+        .find(|(_, s)| opens(s, rest, prev))
     {
-        cur.bump(s.open.len());
-        return Ok(Step::Push(Frame::Text(i)));
+        if !s.counted {
+            cur.bump(s.open.len());
+            return Ok(Step::Push(Frame::Text(i)));
+        }
+        // A counted raw string ends at a run of its opening length, as
+        // it does outside the hole.
+        return match counted(*cur, s) {
+            Ok(end) => {
+                cur.set(end);
+                Ok(Step::Stay)
+            }
+            Err(Anomaly::UnterminatedLiteral) => Ok(Step::Open),
+            Err(e) => Err(e),
+        };
     }
     cur.bump(1);
     // A format string starts only outside every kind of bracket.

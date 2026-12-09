@@ -766,3 +766,21 @@ fn string_whose_code_runs_past_its_line_is_refused() {
         }
     ));
 }
+
+#[test]
+fn swift_regex_literal_may_start_with_a_slash() {
+    let src = "let r = #//^ab/# // c\nlet e = #//# // d\n";
+    assert_eq!(
+        squeeze(Lang::Swift, src),
+        "let r = #//^ab/#\nlet e = #//#\n"
+    );
+}
+
+#[test]
+fn csharp_raw_strings_inside_interpolation_holes() {
+    let src = "var a = $\"v{f($\"\"\"a\"b//c\"\"\")}w\"; // c\nvar b = $\"{g(\"\"\"x}\"y\"\"\")}\"; // d\n";
+    assert_eq!(
+        squeeze(Lang::CSharp, src),
+        "var a = $\"v{f($\"\"\"a\"b//c\"\"\")}w\";\nvar b = $\"{g(\"\"\"x}\"y\"\"\")}\";\n"
+    );
+}
