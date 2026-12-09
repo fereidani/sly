@@ -395,8 +395,12 @@ const INFO: [Info; 80] = [
     info(Lang::Haskell, "haskell", Join::Never).not_tight(),
     info(Lang::Elixir, "elixir", Join::Separated).not_tight(),
     info(Lang::Erlang, "erlang", Join::Brackets).space_after(b"."),
-    info(Lang::Ruby, "ruby", Join::Separated).not_tight(),
-    info(Lang::Perl, "perl", Join::Brackets).not_tight(),
+    info(Lang::Ruby, "ruby", Join::Separated)
+        .not_tight()
+        .lone_cr_blank(),
+    info(Lang::Perl, "perl", Join::Brackets)
+        .not_tight()
+        .lone_cr_blank(),
     info(Lang::Shell, "shell", Join::Never)
         .fence("bash")
         .not_tight(),

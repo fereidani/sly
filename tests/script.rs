@@ -540,8 +540,43 @@ fn ruby_end_marker_with_trailing_blanks_stays_an_identifier() {
     assert_eq!(squeeze(Lang::Ruby, src), "x = 1\n__END__ \n");
     let src = "__END__\t# c\nx = 1 # c\n";
     assert_eq!(squeeze(Lang::Ruby, src), "__END__\t\nx = 1\n");
-    let (_, out) = attempt(Lang::Ruby, "__END__\r", Options::default());
+    let (outcome, out) = attempt(Lang::Ruby, "__END__\r", Options::default());
     assert_eq!(out, "__END__\r");
+    assert!(matches!(outcome, Outcome::Verbatim { .. }));
     let src = "__END__\r\n# data\n";
     assert_eq!(squeeze(Lang::Ruby, src), src);
+}
+
+#[test]
+fn lone_cr_ends_no_comment_and_refuses_the_file() {
+    // Perl and Ruby read a lone CR as a blank, so the `#` comment runs
+    // through the next `print` to the line feed.
+    for lang in [Lang::Perl, Lang::Ruby] {
+        let src = "print \"A\";\r# comment\rprint \"B\";\n";
+        let (outcome, out) = attempt(lang, src, Options::default());
+        assert!(matches!(outcome, Outcome::Verbatim { .. }), "{lang:?}");
+        assert_eq!(out, src);
+    }
+    let src = "x = 1\r=begin\r=end\n";
+    assert!(matches!(
+        attempt(Lang::Ruby, src, Options::default()).0,
+        Outcome::Verbatim { .. }
+    ));
+}
+
+#[test]
+fn perl_quote_like_delimiters_follow_perlop() {
+    // Closing brackets delimit like any other byte, a word byte does
+    // after whitespace, and after whitespace only `#` is a comment.
+    let src = "my $s = q)a#b);\nmy $t = q _a#b_;\nmy $x = q ,ab#cd,;\nmy $y = q ]a#b];\nmy $z = qXa#bX; # c\n";
+    assert_eq!(
+        squeeze(Lang::Perl, src),
+        "my $s = q)a#b);\nmy $t = q _a#b_;\nmy $x = q ,ab#cd,;\nmy $y = q ]a#b];\nmy $z = qXa\n"
+    );
+    // A word alone in a subscript or a readline is no operator.
+    let src = "print $h{s}, $h{ y }; # c\nwhile (<s>) { 1 } # d\n";
+    assert_eq!(
+        squeeze(Lang::Perl, src),
+        "print $h{s}, $h{ y };\nwhile (<s>) { 1 }\n"
+    );
 }

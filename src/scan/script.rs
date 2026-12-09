@@ -9,7 +9,10 @@ mod ruby;
 
 use super::heredoc::Queue;
 use crate::{
-    bytes::{ends_with_word, is_blank, leading, run_len, strip_word, trailing},
+    bytes::{
+        ends_with_word, has_lone_cr, is_blank, leading, run_len, strip_word,
+        trailing,
+    },
     cursor::{
         Closing, Cursor, Indent, Run, heredoc_end, is_ident_byte, is_word_byte,
         is_word_start,
@@ -125,6 +128,11 @@ pub fn run(
     dialect: Dialect,
     emit: &mut Emitter<'_>,
 ) -> Result<(), Anomaly> {
+    // Perl and Ruby read a lone CR as a blank, so it ends no comment,
+    // documentation block or heredoc line, unlike the breaks seen here.
+    if has_lone_cr(src) {
+        return Err(Anomaly::AmbiguousComment);
+    }
     let mut script = Script {
         cur: Cursor::new(src),
         emit,
@@ -804,10 +812,20 @@ impl<'a> Script<'a, '_, '_> {
             return Ok(false);
         };
         let hash_key = open == b'=' && rest.get(gap + 1) == Some(&b'>');
+        // A word alone in a subscript, `$h{s}`, or a filehandle, `<s>`.
+        let before = self.cur.slice(0, start);
+        let enclosed = !rest.get(..gap).unwrap_or_default().contains(&b'\n')
+            && match before.trim_ascii_end().last() {
+                Some(b'{') => open == b'}',
+                Some(b'<') => open == b'>',
+                _ => false,
+            };
+        // Perl takes any delimiter but a word byte straight after the
+        // operator, and any but `#` after whitespace.
         if hash_key
-            || is_word_byte(open)
-            || b")]}>".contains(&open)
-            || (gap > 0 && b",;#".contains(&open))
+            || enclosed
+            || (gap == 0 && is_word_byte(open))
+            || (gap > 0 && open == b'#')
         {
             return Ok(false);
         }
