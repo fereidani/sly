@@ -174,7 +174,8 @@ pub(crate) fn run(
 ) -> Result<(), Anomaly> {
     match lang {
         Lang::Rust => rust::run(src, emit),
-        Lang::C | Lang::ObjC => c::run(src, c::Dialect::C, emit),
+        Lang::C => c::run(src, c::Dialect::C, emit),
+        Lang::ObjC => c::run(src, c::Dialect::ObjC, emit),
         Lang::Cpp => c::run(src, c::Dialect::Cpp, emit),
         Lang::Go => go::run(src, emit),
         Lang::Python => {

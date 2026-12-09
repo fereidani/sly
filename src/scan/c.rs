@@ -23,8 +23,11 @@ use crate::{
 /// The language rules that differ between C and C++.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
-    /// C and Objective-C.
+    /// C.
     C,
+    /// Objective-C, which shares its extensions with Objective-C++ and
+    /// so reads C++ raw strings.
+    ObjC,
     /// C++, where `import` at the start of a line may take a header name.
     Cpp,
     /// GLSL, which splices lines only since versions 4.20 and ES 3.00.
@@ -455,7 +458,8 @@ impl C<'_, '_, '_> {
             spelling.get()
         };
         self.name(expect, word);
-        let raw_prefix = matches!(word, b"R" | b"LR" | b"uR" | b"UR" | b"u8R");
+        let raw_prefix = matches!(self.dialect, Dialect::Cpp | Dialect::ObjC)
+            && matches!(word, b"R" | b"LR" | b"uR" | b"UR" | b"u8R");
         if raw_prefix
             && self.cur.peek() == Some(b'"')
             && self.raw_string(start)?

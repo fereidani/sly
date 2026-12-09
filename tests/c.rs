@@ -262,3 +262,15 @@ fn tight_counts_brackets_once_across_conditional_branches() {
          a + b);\nint y=a+b;\n"
     );
 }
+
+#[test]
+fn raw_strings_only_where_cpp_reads_them() {
+    // C and GLSL read `R` as an identifier before an ordinary string;
+    // Objective-C shares `.mm` with Objective-C++.
+    let src = "char *s = R\"x(a \" // b)x\";\nint y;\n";
+    let plain = "char *s = R\"x(a \"\nint y;\n";
+    assert_eq!(c(src), plain);
+    assert_eq!(squeeze(Lang::Glsl, src), plain);
+    assert_eq!(squeeze(Lang::Cpp, src), src);
+    assert_eq!(squeeze(Lang::ObjC, src), src);
+}
