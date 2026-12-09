@@ -714,6 +714,14 @@ impl<'o> Emitter<'o> {
         {
             return true;
         }
+        // PostgreSQL reads `U&'` and `U&"` as the opening of a string or
+        // name with Unicode escapes.
+        if self.last == b'&'
+            && matches!(next, b'"' | b'\'')
+            && self.ends_with_unicode_prefix()
+        {
+            return true;
+        }
         if (next == b'#' && self.last_class == Class::Word)
             || (self.last == b'#' && matches!(next, b'"' | b'\''))
             || (matches!(self.last, b'e' | b'E' | b'p' | b'P')
@@ -793,6 +801,18 @@ impl<'o> Emitter<'o> {
         matches!(self.last, b'+' | b'-')
             && (next.is_ascii_digit() || next == b'.')
             && operand_starts
+    }
+
+    /// True if the output ends with `U&` or `u&` whose letter is a word
+    /// of its own.
+    fn ends_with_unicode_prefix(&self) -> bool {
+        match self.out.as_slice() {
+            [.., before, b'u' | b'U', b'&'] => {
+                self.classify(*before) != Class::Word
+            }
+            [b'u' | b'U', b'&'] => true,
+            _ => false,
+        }
     }
 
     /// True if the output's current line holds one of the style's line

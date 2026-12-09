@@ -184,8 +184,14 @@ const CS_HOLE: &[Interp] = &[Interp {
 
 pub const CSHARP: Table = Table {
     strings: &[
-        counted(multiline(b"$$\"\"\"", b"\"\"\"", Escape::None)),
-        counted(multiline(b"$\"\"\"", b"\"\"\"", Escape::None)),
+        counted(with_interp(
+            multiline(b"$$\"\"\"", b"\"\"\"", Escape::None),
+            CS_HOLE,
+        )),
+        counted(with_interp(
+            multiline(b"$\"\"\"", b"\"\"\"", Escape::None),
+            CS_HOLE,
+        )),
         counted(multiline(b"\"\"\"", b"\"\"\"", Escape::None)),
         with_interp(multiline(b"$@\"", b"\"", Escape::Doubled), CS_HOLE),
         with_interp(multiline(b"@$\"", b"\"", Escape::Doubled), CS_HOLE),
@@ -358,10 +364,8 @@ pub const SQL: Table = Table {
     }],
     strings: &[
         multiline(b"'", b"'", Escape::Both),
-        Str {
-            escape: Escape::Both,
-            ..quoted(b"\"")
-        },
+        // A quoted name, or a MySQL string, may span lines.
+        multiline(b"\"", b"\"", Escape::Both),
         Str {
             escape: Escape::Doubled,
             ..quoted(b"`")
@@ -375,12 +379,20 @@ pub const SQL: Table = Table {
     ..BASE
 };
 
+/// An HCL template hole, which `$${` or `%%{` escapes.
+const fn hcl_hole(open: &'static [u8]) -> Interp {
+    Interp {
+        doubled: true,
+        ..Interp::hole(open)
+    }
+}
+
 pub const HCL: Table = Table {
     line: &[HASH, SLASHES],
     block: &[C_BLOCK],
     strings: &[with_interp(
         quoted(b"\""),
-        &[Interp::hole(b"${"), Interp::hole(b"%{")],
+        &[hcl_hole(b"${"), hcl_hole(b"%{")],
     )],
     forms: Forms::of(&[Form::Heredoc]),
     comment_gap: Some(Gap::Space),
@@ -477,6 +489,7 @@ pub const ELIXIR: Table = Table {
     ],
     char_prefix: Some(b'?'),
     forms: Forms::of(&[Form::Sigil]),
+    check: lone_cr,
     ..BASE
 };
 
@@ -492,6 +505,7 @@ pub const ERLANG: Table = Table {
     ],
     char_prefix: Some(b'$'),
     forms: Forms::of(&[Form::ErlangSigil]),
+    check: lone_cr,
     ..BASE
 };
 
@@ -809,8 +823,9 @@ pub const ODIN: Table = Table {
     ..C_STYLE_NESTED
 };
 
-/// Odin reads a carriage return without a line feed as a space, where the
-/// table scanner would end a line and so a statement.
+/// Odin, Erlang and Elixir read a carriage return without a line feed as
+/// a space or a byte of a comment, where the table scanner would end a
+/// line, and so a statement or a comment.
 fn lone_cr(src: &[u8]) -> Result<(), Anomaly> {
     if has_lone_cr(src) {
         return Err(Anomaly::AmbiguousComment);

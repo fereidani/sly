@@ -76,6 +76,9 @@ pub struct Interp {
     /// C#: a `:` outside brackets starts a format string, text up to the
     /// closer, as in `{d:dd//MM}`.
     pub format: bool,
+    /// The opener's first byte written twice before the rest of it is
+    /// text, as HCL reads `$${` and `%%{`.
+    pub doubled: bool,
 }
 
 impl Interp {
@@ -91,6 +94,7 @@ impl Interp {
             bracket,
             close: closing_bracket(bracket),
             format: false,
+            doubled: false,
         }
     }
 }
@@ -549,9 +553,14 @@ impl Scanner<'_, '_, '_, '_> {
         self.statement_start = text.last() == Some(&b';');
         let word = trailing(text, is_word_byte);
         let last_word = text.get(text.len() - word..).unwrap_or_default();
-        self.operand = self.cur.prev().is_some_and(|b| {
-            is_word_byte(b) || matches!(b, b')' | b']' | b'}')
-        }) && !words.contains(&last_word);
+        let ends_operand =
+            |&b: &u8| is_word_byte(b) || matches!(b, b')' | b']' | b'}');
+        self.operand = match self.cur.slice(0, self.cur.pos()) {
+            // A `!` right after an operand is Swift's postfix unwrap.
+            [.., before, b'!'] => ends_operand(before),
+            [.., last] => ends_operand(last) && !words.contains(&last_word),
+            [] => false,
+        };
     }
 
     /// Tries every comment and literal form at the cursor. Returns false
@@ -579,11 +588,17 @@ impl Scanner<'_, '_, '_, '_> {
             self.literal_to(end);
             self.emit.keep_break();
             // A psql meta-command ends the query before it, and one such
-            // as `\g` may send a `COPY` whose rows then follow.
+            // as `\g` may send a `COPY` whose rows then follow, as they
+            // follow `\copy ... from stdin`.
             self.statement_start = true;
             match self.copy {
                 CopyState::Stdin => return Err(Anomaly::AmbiguousLiteral),
                 CopyState::Rows => {}
+                _ if self.table.copy_data
+                    && literal::copies_stdin(self.cur.slice(start, end)) =>
+                {
+                    self.copy = CopyState::Rows;
+                }
                 _ => self.copy = CopyState::Off,
             }
             return Ok(true);

@@ -784,3 +784,89 @@ fn csharp_raw_strings_inside_interpolation_holes() {
         "var a = $\"v{f($\"\"\"a\"b//c\"\"\")}w\";\nvar b = $\"{g(\"\"\"x}\"y\"\"\")}\";\n"
     );
 }
+
+#[test]
+fn sql_psql_copy_from_stdin_rows_are_copied_unchanged() {
+    let src = "\\copy t (a, b) from stdin;\n1\t-- data\n2\t  x\n\\.\nselect 1; -- c\n\\copy t from pstdin\nselect 2; -- d\n";
+    assert_eq!(
+        squeeze_with(Lang::Sql, src, TIGHT),
+        "\\copy t (a, b) from stdin;\n1\t-- data\n2\t  x\n\\.\nselect 1;\n\\copy t from pstdin\nselect 2;\n"
+    );
+}
+
+#[test]
+fn hcl_escaped_template_openers_are_text() {
+    let src = "a = \"x $${#arr[@]} y\" # c\nb = \"%%{#a} $${V//a/b}\" # d\nc = \"$$${x}\" # e\n";
+    assert_eq!(
+        squeeze(Lang::Hcl, src),
+        "a = \"x $${#arr[@]} y\"\nb = \"%%{#a} $${V//a/b}\"\nc = \"$$${x}\"\n"
+    );
+}
+
+#[test]
+fn csharp_raw_interpolated_strings_read_their_holes() {
+    // The quotes of a string in a hole do not end the raw string.
+    let src = "var a = $\"\"\"{ @\"a\"\"\"\"b\" } x // y\"\"\"; // c\nvar b = $$\"\"\"{x} {{ y }} {{q:dd//MM}}\"\"\"; // d\n";
+    assert_eq!(
+        squeeze(Lang::CSharp, src),
+        "var a = $\"\"\"{ @\"a\"\"\"\"b\" } x // y\"\"\";\nvar b = $$\"\"\"{x} {{ y }} {{q:dd//MM}}\"\"\";\n"
+    );
+}
+
+#[test]
+fn swift_postfix_unwrap_ends_an_operand() {
+    let src = "let c = x!/y /* c */ /2\nlet d = !/a/.matches(s) // e\n";
+    assert_eq!(
+        squeeze(Lang::Swift, src),
+        "let c = x!/y /2\nlet d = !/a/.matches(s)\n"
+    );
+}
+
+#[test]
+fn swift_extended_regex_honors_escapes() {
+    let src = "let r = #/a\\/# // x /#\nlet y = 2 // z\n";
+    assert_eq!(
+        squeeze(Lang::Swift, src),
+        "let r = #/a\\/# // x /#\nlet y = 2\n"
+    );
+}
+
+#[test]
+fn erlang_and_elixir_refuse_a_lone_carriage_return() {
+    // Both read a lone CR inside a comment as part of it.
+    for (lang, src) in [
+        (Lang::Erlang, "a() -> 1. % c\rb() -> 2.\n"),
+        (Lang::Elixir, "x = 1 # c\ry = 2\n"),
+    ] {
+        let (outcome, out) = attempt(lang, src, Options::default());
+        assert_eq!(out, src);
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Verbatim {
+                    anomaly: Anomaly::AmbiguousComment,
+                    ..
+                }
+            ),
+            "{lang:?}"
+        );
+    }
+}
+
+#[test]
+fn tight_sql_keeps_unicode_escape_prefixes_apart() {
+    let src = "select U & 'd\\0061t', u & \"x\", a & 'b';\n";
+    assert_eq!(
+        squeeze_with(Lang::Sql, src, TIGHT),
+        "select U& 'd\\0061t',u& \"x\",a&'b';\n"
+    );
+}
+
+#[test]
+fn sql_quoted_names_may_span_lines() {
+    let src = "select \"a\n--b\" from t; -- c\nselect \"x\ry\"; -- d\n";
+    assert_eq!(
+        squeeze(Lang::Sql, src),
+        "select \"a\n--b\" from t;\nselect \"x\ry\";\n"
+    );
+}

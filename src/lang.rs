@@ -393,8 +393,12 @@ const INFO: [Info; 80] = [
     info(Lang::R, "r", Join::Brackets).word(b"."),
     info(Lang::Julia, "julia", Join::Separated).not_tight(),
     info(Lang::Haskell, "haskell", Join::Never).not_tight(),
-    info(Lang::Elixir, "elixir", Join::Separated).not_tight(),
-    info(Lang::Erlang, "erlang", Join::Brackets).space_after(b"."),
+    info(Lang::Elixir, "elixir", Join::Separated)
+        .not_tight()
+        .lone_cr_blank(),
+    info(Lang::Erlang, "erlang", Join::Brackets)
+        .space_after(b".")
+        .lone_cr_blank(),
     info(Lang::Ruby, "ruby", Join::Separated)
         .not_tight()
         .lone_cr_blank(),

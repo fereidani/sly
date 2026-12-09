@@ -9,7 +9,7 @@ use super::{
     first_line,
 };
 use crate::{
-    bytes::{is_blank, leading, run_len, trailing, trim_end},
+    bytes::{is_blank, leading, run_len, strip_word, trailing, trim_end},
     cursor::{
         Closing, Cursor, Indent, closing_bracket, heredoc_end, is_word_byte,
         long_bracket_len, regex_len, utf8_width,
@@ -181,7 +181,10 @@ impl Scanner<'_, '_, '_, '_> {
     fn string(&self, i: usize, rule: &Str) -> Result<usize, Anomaly> {
         let mut cur = self.cur;
         if rule.counted {
-            return counted(cur, rule);
+            return match rule.interp.first() {
+                Some(&hole) => counted_holes(cur, rule, hole, self.table),
+                None => counted(cur, rule),
+            };
         }
         cur.bump(rule.open.len());
         let closed = skip_frames(&mut cur, self.table, Frame::Text(i))?;
@@ -242,7 +245,7 @@ fn raw_hash(rest: &[u8], t: &Table) -> Result<Found, Anomaly> {
     let close = &*close;
     let from = hashes + quote.len();
     if quote == b"/" {
-        return Ok(close_after(rest, from, close));
+        return Ok(regex_hash(rest, from, close));
     }
     raw_string(rest, from, close, t)
 }
@@ -289,6 +292,23 @@ fn raw_string(
         }
     }
     Ok(Found::Open)
+}
+
+/// The Swift extended regex literal of `rest` whose body starts at
+/// `from` and ends at `close`, a `/` and the opening run of `#`. A
+/// backslash escapes the byte after it, as the Swift lexer reads it.
+fn regex_hash(rest: &[u8], from: usize, close: &[u8]) -> Found {
+    let mut i = from;
+    for _ in from..=rest.len() {
+        let Some(tail) = rest.get(i..).filter(|t| !t.is_empty()) else {
+            break;
+        };
+        if tail.starts_with(close) {
+            return Found::Len(i + close.len());
+        }
+        i += if tail.first() == Some(&b'\\') { 2 } else { 1 };
+    }
+    Found::Open
 }
 
 /// The literal of `rest` whose body starts at `from` and runs through the
@@ -568,6 +588,47 @@ fn counted(mut cur: Cursor<'_>, rule: &Str) -> Result<usize, Anomaly> {
     Ok(cur.pos())
 }
 
+/// C# raw interpolated strings: as [`counted`], but as many `{` as the
+/// opening has `$` open `hole`, code that may hold the closing quotes in
+/// a string of its own, and as many `}` close it. A raw string inside the
+/// code is read as [`counted`] reads it, which bounds the recursion.
+fn counted_holes(
+    mut cur: Cursor<'_>,
+    rule: &Str,
+    hole: Interp,
+    t: &Table,
+) -> Result<usize, Anomaly> {
+    let quote = rule.quote();
+    let dollars = cur.eat_while(|b| b == b'$');
+    let run = cur.eat_while(|b| b == quote);
+    let closing = [quote; MAX_QUOTES];
+    let close = closing.get(..run).ok_or(Anomaly::TooDeep)?;
+    for _ in 0..=cur.remaining() {
+        let n = memchr2(quote, hole.bracket, cur.rest())
+            .ok_or(Anomaly::UnterminatedLiteral)?;
+        cur.bump(n);
+        if cur.at(close) {
+            cur.bump(run);
+            return Ok(cur.pos());
+        }
+        let braces = cur.eat_while(|b| b == hole.bracket);
+        if braces == 0 {
+            cur.bump(1);
+        } else if braces >= dollars {
+            // Braces beyond the count are text before the code.
+            if !skip_code(&mut cur, t, hole)? {
+                return Err(Anomaly::UnterminatedLiteral);
+            }
+            for _ in 1..dollars {
+                if cur.peek() == Some(hole.close) {
+                    cur.bump(1);
+                }
+            }
+        }
+    }
+    Err(Anomaly::UnterminatedLiteral)
+}
+
 /// Skips string form `rule` of `t` at the cursor, opening included, for
 /// scanners that borrow a table's string forms. Returns false if the
 /// string never closes.
@@ -647,6 +708,14 @@ fn text(
     };
     cur.bump(n);
     let here = cur.rest();
+    if let Some(interp) = rule.interp.iter().find(|x| {
+        x.doubled
+            && here.first() == x.open.first()
+            && here.get(1..).is_some_and(|r| r.starts_with(x.open))
+    }) {
+        cur.bump(1 + interp.open.len());
+        return Ok(Step::Stay);
+    }
     if let Some(interp) = rule.interp.iter().find(|x| here.starts_with(x.open))
     {
         let single = interp.open.len() == 1;
@@ -905,6 +974,33 @@ fn next_copy(state: CopyState, word: &[u8], at_start: bool) -> CopyState {
         CopyState::From => CopyState::Statement,
         other => other,
     }
+}
+
+/// True if `line`, a psql meta-command, is `\copy ... from stdin`, whose
+/// rows follow it in the script.
+pub(super) fn copies_stdin(line: &[u8]) -> bool {
+    let Some(args) = strip_word(line, b"\\copy") else {
+        return false;
+    };
+    let mut rest = args;
+    let mut from = false;
+    for _ in 0..args.len() {
+        let gap = leading(rest, |b| !is_word_byte(b));
+        let blank = rest
+            .get(..gap)
+            .is_some_and(|g| g.iter().all(|&b| is_blank(b)));
+        rest = rest.get(gap..).unwrap_or_default();
+        let len = leading(rest, is_word_byte);
+        let Some(word) = rest.get(..len).filter(|w| !w.is_empty()) else {
+            return false;
+        };
+        if from && blank && word.eq_ignore_ascii_case(b"stdin") {
+            return true;
+        }
+        from = word.eq_ignore_ascii_case(b"from");
+        rest = rest.get(len..).unwrap_or_default();
+    }
+    false
 }
 
 /// True if `line` opens a quote, a `/*` comment or a dollar quote that
