@@ -39,6 +39,7 @@ pub fn run(src: &[u8], emit: &mut Emitter<'_>) -> Result<(), Anomaly> {
         src,
         emit,
         depth: 0,
+        rule: false,
         reads_itself: reads_itself(src),
     };
     make.scan()
@@ -68,6 +69,10 @@ struct Make<'a, 'e, 'o> {
     emit: &'e mut Emitter<'o>,
     /// Nesting of the `define` whose body is being copied, or zero.
     depth: i32,
+    /// The last statement was a rule, so a tab line is one of its
+    /// recipe lines. Set only where certain; when unset, a tab line that
+    /// may open a `define` is copied through its `endef`, which is safe.
+    rule: bool,
     /// Comments may be read by the build itself.
     reads_itself: bool,
 }
@@ -108,9 +113,11 @@ impl<'a> Make<'a, '_, '_> {
             return;
         }
         // GNU make reads a tab line outside a rule as makefile syntax, so
-        // it may open a `define`.
+        // it may open a `define`; inside one it is a recipe line.
         if text.first() == Some(&b'\t') {
-            self.opening(text);
+            if !self.rule {
+                self.opening(text);
+            }
             self.verbatim(line);
             return;
         }
@@ -127,9 +134,15 @@ impl<'a> Make<'a, '_, '_> {
             Some(b'\\') if blank_head(body) => self.verbatim(line),
             Some(_) if opens_define(body) => {
                 self.depth = 1;
+                self.rule = false;
                 self.verbatim(line);
             }
-            Some(_) => self.statement(line, indent),
+            Some(_) => {
+                // A rule names its targets before a `:`. One with an `=`
+                // may set a target variable instead, which ends the rule.
+                self.rule = body.contains(&b':') && !body.contains(&b'=');
+                self.statement(line, indent);
+            }
         }
     }
 

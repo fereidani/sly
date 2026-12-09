@@ -8,7 +8,7 @@
 
 mod literal;
 
-use memchr::memmem;
+use memchr::{memmem, memrchr2};
 
 use self::literal::{
     quote_at, skip_braced, skip_here_body, skip_here_header, skip_string,
@@ -205,6 +205,10 @@ impl PowerShell<'_, '_, '_> {
     /// if it holds nothing that a comment and code would read apart:
     /// no quote, backtick, `$`, `@`, `<#` or non-ASCII byte.
     fn glued_hash(&mut self) -> Result<(), Anomaly> {
+        if self.ends_before_hash() {
+            self.line_comment();
+            return Ok(());
+        }
         let end = self.cur.line_end(true);
         let line = self.cur.slice(self.cur.pos(), end);
         let inert = !line.iter().any(|&b| INERT_BREAKERS.contains(b))
@@ -214,6 +218,75 @@ impl PowerShell<'_, '_, '_> {
         }
         self.run.eat(&mut self.cur, line.len());
         Ok(())
+    }
+
+    /// True if the token before a glued `#` ends there, so the `#`
+    /// starts a comment: a decimal number or a simple variable that opens
+    /// a pipeline, which the parser reads in expression mode. As a
+    /// command argument, `42#x` or `$a#x` is one token.
+    fn ends_before_hash(&self) -> bool {
+        let pos = self.cur.pos();
+        let line =
+            memrchr2(b'\n', b'\r', self.cur.slice(0, pos)).map_or(0, |i| i + 1);
+        let head = self.cur.slice(line, pos);
+        let len = trailing(head, |b| !SPECIAL.contains(b));
+        let Some((head, word)) = head.split_at_checked(head.len() - len) else {
+            return false;
+        };
+        let head = match head.strip_suffix(b"$") {
+            Some(rest) => rest,
+            None if word.iter().all(u8::is_ascii_digit) => head,
+            None => return false,
+        };
+        let simple = !word.is_empty()
+            && word.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_');
+        if !simple {
+            return false;
+        }
+        let head = head.trim_ascii_end();
+        match head.last() {
+            Some(b'(' | b';') => {
+                !head.ends_with(b"`(") && !head.ends_with(b"`;")
+            }
+            Some(b'{') => !head.ends_with(b"`{") && !head.ends_with(b"@{"),
+            Some(b'=') => is_assignment(head) && self.statement_line(line),
+            None => self.statement_line(line),
+            Some(_) => false,
+        }
+    }
+
+    /// True if the line starting at `line` starts a statement: no code
+    /// line above it goes on into it through a backtick, `|` or `,`,
+    /// before any `#` that may start a comment or at its end. Blank and
+    /// comment lines between are skipped; a block comment end refuses.
+    fn statement_line(&self, line: usize) -> bool {
+        let mut above = self.cur.slice(0, line);
+        for _ in 0..=line {
+            if above.is_empty() {
+                return true;
+            }
+            let body = above.strip_suffix(b"\n").unwrap_or(above);
+            let body = body.strip_suffix(b"\r").unwrap_or(body);
+            let start = memrchr2(b'\n', b'\r', body).map_or(0, |i| i + 1);
+            let (rest, prev) = body.split_at(start);
+            above = rest;
+            let code = prev.trim_ascii();
+            if memmem::find(prev, b"#>").is_some() {
+                return false;
+            }
+            if code.is_empty() || code.starts_with(b"#") {
+                continue;
+            }
+            let ends = |text: &[u8]| {
+                let text = text.trim_ascii_end();
+                let text = text.strip_suffix(b"<").unwrap_or(text);
+                matches!(text.trim_ascii_end().last(), Some(b'`' | b'|' | b','))
+            };
+            return !ends(prev)
+                && !memchr::memchr_iter(b'#', prev)
+                    .any(|i| ends(prev.get(..i).unwrap_or_default()));
+        }
+        false
     }
 
     fn line_comment(&mut self) {
@@ -317,6 +390,22 @@ impl PowerShell<'_, '_, '_> {
         self.glued = false;
         Ok(())
     }
+}
+
+/// True if `head` is a line that assigns to a simple variable, as in
+/// `$n =` or `$n +=`, whose value is a pipeline.
+fn is_assignment(head: &[u8]) -> bool {
+    let target = head.strip_suffix(b"=").unwrap_or_default();
+    let target = match target.last() {
+        Some(b'+' | b'-' | b'*' | b'/' | b'%') => {
+            target.get(..target.len() - 1).unwrap_or_default()
+        }
+        _ => target,
+    };
+    target.trim_ascii().strip_prefix(b"$").is_some_and(|name| {
+        !name.is_empty()
+            && name.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_')
+    })
 }
 
 /// `#requires`, which the engine checks before running the script, and

@@ -168,19 +168,19 @@ fn char_len(rest: &[u8], comment: bool) -> Option<usize> {
         [b'\\', b'o', a, b, c, b'\'', ..]
             if octal(a) && octal(b) && octal(c) && (!comment || *a <= b'3') =>
         {
-            6
+            7
         }
         [b'\\', b'x', a, b, b'\'', ..]
             if a.is_ascii_hexdigit() && b.is_ascii_hexdigit() =>
         {
-            5
+            6
         }
         [b'\\', a, b, c, b'\'', ..]
             if a.is_ascii_digit()
                 && b.is_ascii_digit()
                 && c.is_ascii_digit() =>
         {
-            5
+            6
         }
         [c, b'\'', ..] if !matches!(c, b'\\' | b'\'' | b'\n' | b'\r') => 3,
         _ => {

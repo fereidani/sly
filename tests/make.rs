@@ -200,3 +200,12 @@ fn makefiles_are_found_by_name() {
     assert_eq!(Lang::from_name("makefile"), Some(Lang::Make));
     assert_eq!(Lang::Make.fence(), "makefile");
 }
+
+#[test]
+fn recipe_line_starting_with_define_is_shell_text() {
+    let src = "all:\n\tdefine probe 2>/dev/null\n# stripped\nVAR = 1\n";
+    assert_eq!(mk(src), "all:\n\tdefine probe 2>/dev/null\nVAR=1\n");
+    // Outside a rule a tab line is makefile syntax and opens a body.
+    let src = "X = 1\n\tdefine probe\n# kept\nendef\n# gone\n";
+    assert_eq!(mk(src), "X=1\n\tdefine probe\n# kept\nendef\n");
+}

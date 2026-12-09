@@ -402,12 +402,15 @@ impl<'a> Asm<'a, '_, '_> {
         }
     }
 
-    /// A string in double quotes or, in NASM, backquotes. It ends at its
-    /// line; only some dialects have escapes.
+    /// A string in quotes or, in NASM, backquotes. It ends at its line;
+    /// NASM and MASM read single and double quoted text verbatim, and
+    /// only NASM backquotes take escapes.
     fn string(&mut self, quote: u8) {
         let dialect = self.syntax.dialect;
-        let escapes =
-            !matches!((dialect, quote), (Dialect::Nasm | Dialect::Masm, b'"'));
+        let escapes = !matches!(
+            (dialect, quote),
+            (Dialect::Nasm | Dialect::Masm, b'"' | b'\'')
+        );
         self.literal(1, |cur| {
             if dialect == Dialect::Go {
                 cur.skip_quoted_to_lf(quote)

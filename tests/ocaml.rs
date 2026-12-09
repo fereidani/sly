@@ -222,3 +222,12 @@ fn extensions_and_names() {
     assert_eq!(Lang::from_name("ocaml"), Some(Lang::OCaml));
     assert_eq!(Lang::from_name("ml"), Some(Lang::OCaml));
 }
+
+#[test]
+fn numeric_char_escapes_are_whole_literals() {
+    // The closing quote belongs to the literal; read again, it would
+    // open `'"'` and hide the quote of the string that holds `*)`.
+    let src =
+        "let c = 1 (* '\\065'\"' *)\" *)\nlet d = '\\o101' and e = '\\x41'\n";
+    assert_eq!(ml(src), "let c = 1\nlet d = '\\o101' and e = '\\x41'\n");
+}

@@ -51,8 +51,8 @@ fn hash_inside_a_word_is_not_a_comment() {
 
 #[test]
 fn hash_after_a_word_with_quotes_later_is_refused() {
-    assert!(verbatim("$a#'x\n'\n"));
-    assert!(verbatim("$a#\"x\n"));
+    assert!(verbatim("foo $a#'x\n'\n"));
+    assert!(verbatim("foo $a#\"x\n"));
 }
 
 #[test]
@@ -227,4 +227,17 @@ fn spaces_stay_in_tight_mode() {
 #[test]
 fn crlf_line_endings() {
     assert_eq!(ps("$a = 1 # c\r\n$b = 2\r\n"), "$a = 1\n$b = 2\n");
+}
+
+#[test]
+fn hash_after_a_number_or_variable_opening_a_pipeline_is_a_comment() {
+    // Expression mode ends a number or variable before `#`; command mode
+    // reads `42#` or `$a#b` as one argument.
+    let src = "$n = $max# note\n$x# c\n$s += 1#c\n(42#c\n";
+    assert_eq!(ps(src), "$n = $max\n$x\n$s += 1\n(42\n");
+    let src = "Write-Output 42# arg\nfoo $a#b\nWrite-Output `\n  $y#z\nfoo | # c\n\n$q#r\n";
+    assert_eq!(
+        ps(src),
+        "Write-Output 42# arg\nfoo $a#b\nWrite-Output `\n $y#z\nfoo |\n$q#r\n"
+    );
 }

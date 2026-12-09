@@ -176,3 +176,14 @@ fn unterminated_block_comment_is_copied() {
     ));
     assert_eq!(out, "nop /* open\n");
 }
+
+#[test]
+fn nasm_and_masm_quotes_take_no_escapes() {
+    let src = "x: db 'a\\', 1 ; c\ny: db \"a\\\" ; d\nz: db `a\\`` ; e\n";
+    assert_eq!(
+        squeeze(Lang::Nasm, src),
+        "x: db 'a\\', 1\ny: db \"a\\\"\nz: db `a\\``\n"
+    );
+    let src = "s db 'a\\', 0 ; c\n";
+    assert_eq!(squeeze(Lang::Masm, src), "s db 'a\\', 0\n");
+}
