@@ -169,6 +169,8 @@ pub enum Lang {
     Haxe,
     /// `GameMaker` Language.
     Gml,
+    /// Mojo, which reads like Python with its own lexical rules.
+    Mojo,
 }
 
 /// What the emitter must know of a language's tokens to write them apart
@@ -351,7 +353,7 @@ impl Info {
     }
 }
 
-const INFO: [Info; 80] = [
+const INFO: [Info; 81] = [
     info(Lang::Rust, "rust", Join::Brackets).lone_cr_blank(),
     info(Lang::C, "c", Join::Brackets).word(b"$").preprocessed(),
     info(Lang::Cpp, "cpp", Join::Brackets)
@@ -503,6 +505,7 @@ const INFO: [Info; 80] = [
     info(Lang::Gml, "gml", Join::Brackets)
         .not_tight()
         .word(b"$@#"),
+    info(Lang::Mojo, "mojo", Join::AllBrackets),
 ];
 
 /// Default extension table. Lookups try the exact spelling first and then
@@ -742,6 +745,9 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     ("odin", Lang::Odin),
     ("hx", Lang::Haxe),
     ("gml", Lang::Gml),
+    ("mojo", Lang::Mojo),
+    // The fire emoji, which Mojo accepts in place of `.mojo`.
+    ("\u{1f525}", Lang::Mojo),
 ];
 
 /// Files known by their whole name, which wins over the extension.

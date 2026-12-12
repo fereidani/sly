@@ -2,7 +2,7 @@
 //! expression, including strings that reuse the enclosing quote, so the
 //! end of the literal is found with an explicit stack.
 
-use super::{is_raw, open_quote, prefix, skip_plain};
+use super::{Dialect, is_raw, open_quote, prefix, skip_backticked, skip_plain};
 use crate::{
     cursor::{Cursor, is_word_byte, is_word_start},
     scan::Anomaly,
@@ -28,8 +28,11 @@ pub fn skip(
     quote: u8,
     triple: bool,
     raw: bool,
+    dialect: Dialect,
 ) -> Result<(), Anomaly> {
     let first = Frame::Text { quote, triple, raw };
+    let step =
+        |cur: &mut Cursor<'_>, frame: &mut Frame| step(cur, frame, dialect);
     if stack::skip_frames::<_, MAX_DEPTH>(cur, first, step)? {
         Ok(())
     } else {
@@ -42,6 +45,7 @@ pub fn skip(
 fn step(
     cur: &mut Cursor<'_>,
     frame: &mut Frame,
+    dialect: Dialect,
 ) -> Result<Step<Frame>, Anomaly> {
     match frame {
         Frame::Text { quote, triple, raw } => text(cur, *quote, *triple, *raw),
@@ -57,7 +61,7 @@ fn step(
             };
             Ok(Step::Stay)
         }
-        Frame::Field { depth, .. } => field(cur, depth),
+        Frame::Field { depth, .. } => field(cur, depth, dialect),
         Frame::Spec { quote, triple } => spec(cur, *quote, *triple),
     }
 }
@@ -119,6 +123,7 @@ fn escape(cur: &mut Cursor<'_>, raw: bool) {
 fn field(
     cur: &mut Cursor<'_>,
     depth: &mut u32,
+    dialect: Dialect,
 ) -> Result<Step<Frame>, Anomaly> {
     let Some(b) = cur.peek() else {
         return Err(Anomaly::UnterminatedLiteral);
@@ -136,7 +141,14 @@ fn field(
             return Ok(Step::Pop);
         }
         b'}' => *depth -= 1,
-        b if is_word_start(b) => return word(cur),
+        b'`' if dialect == Dialect::Mojo => {
+            return if skip_backticked(cur) {
+                Ok(Step::Stay)
+            } else {
+                Err(Anomaly::UnterminatedLiteral)
+            };
+        }
+        b if is_word_start(b) => return word(cur, dialect),
         _ => {}
     }
     cur.bump(1);
@@ -173,14 +185,17 @@ fn spec(
 }
 
 /// An identifier inside a field, which may prefix a nested string.
-fn word(cur: &mut Cursor<'_>) -> Result<Step<Frame>, Anomaly> {
+fn word(
+    cur: &mut Cursor<'_>,
+    dialect: Dialect,
+) -> Result<Step<Frame>, Anomaly> {
     let start = cur.pos();
     cur.eat_while(is_word_byte);
     let word = cur.since(start);
     let Some(quote @ (b'"' | b'\'')) = cur.peek() else {
         return Ok(Step::Stay);
     };
-    prefix(word, super::Dialect::Python)
+    prefix(word, dialect)
         .map_or(Ok(Step::Stay), |fmt| string(cur, quote, fmt, is_raw(word)))
 }
 

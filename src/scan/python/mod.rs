@@ -1,9 +1,11 @@
-//! Python and `GDScript`.
+//! Python, `GDScript` and Mojo.
 //!
 //! Indentation is syntax, so it is rebuilt at one space per block level
 //! instead of being removed. Brackets and backslashes continue a
 //! logical line, and f-strings may nest quotes of their own kind.
 //! `GDScript` lambdas may hold an indented body even inside brackets.
+//! In Mojo a line indented deeper than its statement continues it, so
+//! every distinct indentation keeps its order against the lines around.
 
 mod fstring;
 
@@ -25,6 +27,10 @@ pub enum Dialect {
     /// `GDScript`: `##` documentation, `r` as the only string prefix, and
     /// lambdas whose bodies are indented blocks even inside brackets.
     GdScript,
+    /// Mojo: tabs count one column, a deeper line continues a statement,
+    /// `r` and `t` are the only string prefixes, and backticks quote
+    /// identifiers.
+    Mojo,
 }
 
 /// A `GDScript` lambda inside brackets. Up to the bracket that holds it,
@@ -40,7 +46,7 @@ struct Lambda {
     depth: usize,
 }
 
-/// Compresses Python or `GDScript` source into `emit`.
+/// Compresses Python, `GDScript` or Mojo source into `emit`.
 ///
 /// # Errors
 ///
@@ -56,6 +62,14 @@ pub fn run(
         Dialect::GdScript => {
             // Godot ends a comment only at a line feed.
             if has_lone_cr(src) {
+                return Err(Anomaly::AmbiguousComment);
+            }
+            None
+        }
+        Dialect::Mojo => {
+            // Mojo also ends a line, and so a comment, at a form feed or
+            // vertical tab; this scanner reads on past both.
+            if memchr::memchr2(0x0B, 0x0C, src).is_some() {
                 return Err(Anomaly::AmbiguousComment);
             }
             None
@@ -77,6 +91,13 @@ pub fn run(
         width: 0,
         lambda: None,
         spliced: false,
+        mojo: MojoLines {
+            blocks: [false; MAX_INDENT],
+            end: LineEnd::Header,
+            opens_body: false,
+            prev_indent: (0, 0),
+            lambda: false,
+        },
     };
     py.shebang();
     py.scan()
@@ -111,6 +132,48 @@ struct Python<'a, 'e, 'o> {
     /// A `GDScript` backslash continued the line and no code came since,
     /// so blank and comment lines are passed over.
     spliced: bool,
+    mojo: MojoLines,
+}
+
+/// What Mojo needs to tell block bodies from continuation lines.
+struct MojoLines {
+    /// Whether each level of the indentation stack is a block body rather
+    /// than a continuation line.
+    blocks: [bool; MAX_INDENT],
+    /// How the code so far ends outside brackets.
+    end: LineEnd,
+    /// The current logical line follows a header, so a string statement
+    /// on it sits where a docstring may.
+    opens_body: bool,
+    /// Offset and length of the last measured indentation.
+    prev_indent: (usize, usize),
+    /// The current line holds a `lambda` outside brackets, whose `:` opens
+    /// no block.
+    lambda: bool,
+}
+
+/// How a Mojo line's code ends, which decides what the next line is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineEnd {
+    /// Any other token; also an empty file.
+    Other,
+    /// A `:` that may open a block. The start of the file counts as one.
+    Header,
+    /// An operator, so the next line continues the statement whatever its
+    /// indentation.
+    Operator,
+}
+
+impl MojoLines {
+    /// Records a token after which the line neither opens a block nor
+    /// waits for an operand.
+    const fn token(&mut self) {
+        self.end = LineEnd::Other;
+    }
+
+    const fn header(&self) -> bool {
+        matches!(self.end, LineEnd::Header)
+    }
 }
 
 impl<'a, 'o> Lexer<'a, 'o> for Python<'a, '_, 'o> {
@@ -156,7 +219,9 @@ impl<'a, 'o> Scan<'a, 'o> for Python<'a, '_, 'o> {
             b'#' => self.comment()?,
             b'\\' => self.backslash(),
             b'"' | b'\'' => self.string(self.cur.pos(), b, false)?,
+            b'`' if self.dialect == Dialect::Mojo => self.backtick()?,
             b'(' | b'[' | b'{' | b')' | b']' | b'}' => {
+                self.mojo.token();
                 self.brackets = if matches!(b, b'(' | b'[' | b'{') {
                     self.brackets.saturating_add(1)
                 } else {
@@ -169,8 +234,16 @@ impl<'a, 'o> Scan<'a, 'o> for Python<'a, '_, 'o> {
             }
             b if is_word_start(b) => self.word()?,
             _ => {
+                let start = self.cur.pos();
                 self.run.eat(&mut self.cur, 1);
                 self.cur.eat_while(|b| !SPECIAL.contains(b));
+                let last = self.cur.since(start).last().copied();
+                let top = self.brackets == 0;
+                self.mojo.end = match last {
+                    Some(b':') if top && !self.mojo.lambda => LineEnd::Header,
+                    Some(b) if top && ends_operand(b) => LineEnd::Operator,
+                    _ => LineEnd::Other,
+                };
             }
         }
         Ok(())
@@ -198,7 +271,14 @@ impl Python<'_, '_, '_> {
         }
         self.width = self.cur.pos() - start;
         self.statement_width = self.width;
-        self.track(col, alt)?;
+        if self.dialect == Dialect::Mojo {
+            self.consistent(start)?;
+            self.mojo.opens_body = self.mojo.header();
+            self.mojo.lambda = false;
+            self.track_mojo(alt)?;
+        } else {
+            self.track(col, alt)?;
+        }
         self.statement = self.cur.pos();
         self.emit
             .indent(u16::try_from(self.depth).unwrap_or(u16::MAX));
@@ -263,6 +343,67 @@ impl Python<'_, '_, '_> {
         }
     }
 
+    /// Rejects a Mojo indentation that does not match the last one
+    /// character for character over their shared length, as Mojo does.
+    fn consistent(&mut self, start: usize) -> Result<(), Anomaly> {
+        let (prev, prev_len) = self.mojo.prev_indent;
+        let shared = prev_len.min(self.width);
+        let src = self.cur.slice(0, self.cur.pos());
+        let a = src.get(prev..prev + shared);
+        let b = src.get(start..start + shared);
+        self.mojo.prev_indent = (start, self.width);
+        if a == b {
+            Ok(())
+        } else {
+            Err(Anomaly::Indentation)
+        }
+    }
+
+    /// Pushes or pops the indentation stack for a Mojo line `col` columns
+    /// deep. A line deeper than the top opens a level, as a block body
+    /// after a header or as a continuation line otherwise. One that falls
+    /// between two levels may only replace a continuation level; inside
+    /// a block body it is an error that is not repaired. A line after a
+    /// trailing operator continues the statement, so it may not leave a
+    /// block either: rebuilt levels would move the lines after it.
+    fn track_mojo(&mut self, col: u32) -> Result<(), Anomaly> {
+        let mut replaced = None;
+        for _ in 0..MAX_INDENT {
+            let top = self.cols.get(self.depth).copied().unwrap_or(0);
+            if self.depth == 0 || col >= top {
+                break;
+            }
+            replaced = self.mojo.blocks.get(self.depth).copied();
+            if self.mojo.end == LineEnd::Operator && replaced == Some(true) {
+                return Err(Anomaly::Indentation);
+            }
+            self.depth -= 1;
+        }
+        let top = self.cols.get(self.depth).copied().unwrap_or(0);
+        let header = self.mojo.header();
+        if col == top {
+            if let Some(block) = self.mojo.blocks.get_mut(self.depth) {
+                *block |= header;
+            }
+            return Ok(());
+        }
+        debug_assert!(col > top, "a lower line pops to its level");
+        if replaced == Some(true) {
+            return Err(Anomaly::Indentation);
+        }
+        let depth = self.depth + 1;
+        let (Some(c), Some(a), Some(block)) = (
+            self.cols.get_mut(depth),
+            self.alts.get_mut(depth),
+            self.mojo.blocks.get_mut(depth),
+        ) else {
+            return Err(Anomaly::TooDeep);
+        };
+        (*c, *a, *block) = (col, col, header);
+        self.depth = depth;
+        Ok(())
+    }
+
     /// A comment. One that is kept but does not declare the encoding
     /// must not read as a declaration either, since dropping the
     /// comments above it may move it to the first line.
@@ -307,8 +448,9 @@ impl Python<'_, '_, '_> {
         });
         let breaks = matches!(rest.get(1 + blanks), Some(b'\n' | b'\r'));
         self.flush();
-        if breaks && blanks == 0 {
-            self.cur.bump(1);
+        // Mojo lets blanks follow a backslash that continues the line.
+        if breaks && (blanks == 0 || self.dialect == Dialect::Mojo) {
+            self.cur.bump(1 + blanks);
             self.cur.eat_line_break(true);
             self.emit.splice();
             self.spliced = self.dialect == Dialect::GdScript;
@@ -317,6 +459,19 @@ impl Python<'_, '_, '_> {
         } else {
             self.run.eat(&mut self.cur, 1);
         }
+    }
+
+    /// A Mojo escaped identifier, kept byte for byte since it may hold
+    /// spaces, quotes and `#`.
+    fn backtick(&mut self) -> Result<(), Anomaly> {
+        self.mojo.token();
+        self.flush();
+        let start = self.cur.pos();
+        if !skip_backticked(&mut self.cur) {
+            return Err(Anomaly::UnterminatedLiteral);
+        }
+        self.emit.literal(self.cur.since(start));
+        Ok(())
     }
 
     /// An identifier, which may prefix a string such as `rb"..."`.
@@ -328,6 +483,13 @@ impl Python<'_, '_, '_> {
             && let Some(fmt) = prefix(word, self.dialect)
         {
             return self.string(start, quote, fmt);
+        }
+        self.mojo.token();
+        if self.dialect == Dialect::Mojo
+            && self.brackets == 0
+            && word == b"lambda"
+        {
+            self.mojo.lambda = true;
         }
         if self.dialect == Dialect::GdScript
             && self.brackets > 0
@@ -358,14 +520,20 @@ impl Python<'_, '_, '_> {
         fmt: bool,
     ) -> Result<(), Anomaly> {
         self.run.flush_until(&self.cur, start, self.emit);
+        self.mojo.token();
         let raw = is_raw(self.cur.since(start));
         let triple = open_quote(&mut self.cur, quote);
         let spans = triple || self.dialect == Dialect::GdScript;
         if fmt {
-            fstring::skip(&mut self.cur, quote, triple, raw)?;
+            fstring::skip(&mut self.cur, quote, triple, raw, self.dialect)?;
         } else if !skip_plain(&mut self.cur, quote, triple, spans) && spans {
             return Err(Anomaly::UnterminatedLiteral);
         } else if start == self.statement && self.drops_docstring() {
+            // A line of strings ends no header, yet the next line at its
+            // level starts a statement just as this one did.
+            if self.mojo.opens_body {
+                self.mojo.end = LineEnd::Header;
+            }
             self.emit
                 .comment(self.cur.since(start), Kind::Doc, Gap::Space);
             return Ok(());
@@ -381,6 +549,12 @@ impl Python<'_, '_, '_> {
     /// nothing else and an empty block is a syntax error.
     fn drops_docstring(&mut self) -> bool {
         if self.brackets > 0 || self.emit.keeps(Kind::Doc) {
+            return false;
+        }
+        // In Mojo a string line may continue the statement above, as an
+        // operand or by joining adjacent strings, unless a header ends
+        // that statement.
+        if self.dialect == Dialect::Mojo && !self.mojo.opens_body {
             return false;
         }
         let mut probe = self.cur;
@@ -422,7 +596,12 @@ impl Python<'_, '_, '_> {
             if !probe.eat_line_break(true) {
                 return false;
             }
-            let (col, _) = indent_columns(&mut probe);
+            let (col, alt) = indent_columns(&mut probe);
+            let col = if self.dialect == Dialect::Mojo {
+                alt
+            } else {
+                col
+            };
             if !matches!(probe.peek(), None | Some(b'#' | b'\n' | b'\r')) {
                 return col == want;
             }
@@ -430,6 +609,22 @@ impl Python<'_, '_, '_> {
                 return false;
             }
         }
+        false
+    }
+}
+
+/// Moves past the Mojo escaped identifier whose opening backtick is at
+/// the cursor. It may hold any byte but a backtick or a line break, and
+/// it may not be empty.
+fn skip_backticked(cur: &mut Cursor<'_>) -> bool {
+    cur.bump(1);
+    let start = cur.pos();
+    cur.eat_while(|b| !matches!(b, b'`' | b'\n' | b'\r' | 0x0B | 0x0C));
+    let named = cur.pos() > start;
+    if named && cur.peek() == Some(b'`') {
+        cur.bump(1);
+        true
+    } else {
         false
     }
 }
@@ -500,8 +695,10 @@ fn is_raw(prefix: &[u8]) -> bool {
 /// For a valid string prefix, returns whether it makes an f-string or a
 /// t-string.
 fn prefix(word: &[u8], dialect: Dialect) -> Option<bool> {
-    if dialect == Dialect::GdScript {
-        return (word == b"r").then_some(false);
+    match dialect {
+        Dialect::GdScript => return (word == b"r").then_some(false),
+        Dialect::Mojo => return mojo_prefix(word),
+        Dialect::Python => {}
     }
     let mut lower = [0u8; 2];
     if word.len() > lower.len() {
@@ -517,12 +714,46 @@ fn prefix(word: &[u8], dialect: Dialect) -> Option<bool> {
     }
 }
 
+/// True if a Mojo line ending in `b` waits for an operand on the next
+/// line. A postfix `^` transfers a value, `.` ends `...`, and a trailing
+/// comma makes a tuple, so none of them continue the line.
+const fn ends_operand(b: u8) -> bool {
+    matches!(
+        b,
+        b'+' | b'-'
+            | b'*'
+            | b'/'
+            | b'%'
+            | b'&'
+            | b'|'
+            | b'<'
+            | b'>'
+            | b'='
+            | b'~'
+            | b'@'
+    )
+}
+
+/// Mojo's string prefixes: `r`, `t` and both in either order, in any
+/// case.
+fn mojo_prefix(word: &[u8]) -> Option<bool> {
+    match word {
+        [r] if r.eq_ignore_ascii_case(&b'r') => Some(false),
+        [t] if t.eq_ignore_ascii_case(&b't') => Some(true),
+        [a, b] => {
+            let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
+            matches!((a, b), (b'r', b't') | (b't', b'r')).then_some(true)
+        }
+        _ => None,
+    }
+}
+
 /// True if a token starting with `b` adds to the run of code rather than
 /// starting whitespace, a comment, a literal or a line continuation.
 const fn continues_run(b: u8) -> bool {
     b.is_ascii()
         && !b.is_ascii_whitespace()
-        && !matches!(b, b'#' | b'\\' | b'"' | b'\'')
+        && !matches!(b, b'#' | b'\\' | b'"' | b'\'' | b'`')
 }
 
 const SPECIAL: ByteSet = byte_set!(|b| matches!(
@@ -535,6 +766,7 @@ const SPECIAL: ByteSet = byte_set!(|b| matches!(
         | b'\\'
         | b'"'
         | b'\''
+        | b'`'
         | b'('
         | b'['
         | b'{'

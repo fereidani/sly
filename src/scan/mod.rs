@@ -183,6 +183,7 @@ pub(crate) fn run(
             python::run(src, python::Dialect::Python, emit)
         }
         Lang::GdScript => python::run(src, python::Dialect::GdScript, emit),
+        Lang::Mojo => python::run(src, python::Dialect::Mojo, emit),
         Lang::Php => php::run(src, emit),
         Lang::Js => js::run(src, js::Dialect::Js, emit),
         Lang::JsModule => js::run(src, js::Dialect::Module, emit),
@@ -275,7 +276,7 @@ pub enum Anomaly {
     Unclosed,
     /// Nesting is deeper than the scanner's fixed stack.
     TooDeep,
-    /// Python indentation is inconsistent.
+    /// Python or Mojo indentation is inconsistent.
     Indentation,
     /// The scanner stopped making progress.
     Stalled,

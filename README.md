@@ -166,16 +166,16 @@ grammars, among others.
 
 ### Languages
 
-| Family         | Languages                                                                                            |
-| -------------- | ---------------------------------------------------------------------------------------------------- |
-| Systems        | Rust, C, C++, Objective-C, Go, Zig, Odin, Fortran, Pascal and Delphi, assembly (GNU, Go, NASM, MASM) |
-| Applications   | Java, Kotlin, Scala, C#, F#, Visual Basic .NET, Swift, Dart, Haxe, Solidity                          |
-| Web            | JavaScript, TypeScript, JSX, TSX, HTML, CSS, SCSS, Less, Vue, Svelte, PHP, ActionScript              |
-| Scripting      | Python, Ruby, Perl, Lua, Luau, shell and Bash, PowerShell, batch files, VBA, VBScript, R, Julia      |
-| Functional     | Haskell, OCaml, Elixir, Erlang, Common Lisp, Scheme, Racket, Emacs Lisp, Clojure                     |
-| Game engines   | GDScript and Godot scenes and resources, AngelScript, GameMaker Language                             |
-| Data and build | JSON, TOML, YAML, XML, HCL and Terraform, Nix, SQL, Make, CMake, Dockerfile, Starlark                |
-| Shaders        | GLSL, HLSL and Cg, WGSL, Slang, Metal, Unity ShaderLab, Godot shaders                                |
+| Family         | Languages                                                                                                  |
+| -------------- | ---------------------------------------------------------------------------------------------------------- |
+| Systems        | Rust, C, C++, Objective-C, Go, Zig, Odin, Mojo, Fortran, Pascal and Delphi, assembly (GNU, Go, NASM, MASM) |
+| Applications   | Java, Kotlin, Scala, C#, F#, Visual Basic .NET, Swift, Dart, Haxe, Solidity                                |
+| Web            | JavaScript, TypeScript, JSX, TSX, HTML, CSS, SCSS, Less, Vue, Svelte, PHP, ActionScript                    |
+| Scripting      | Python, Ruby, Perl, Lua, Luau, shell and Bash, PowerShell, batch files, VBA, VBScript, R, Julia            |
+| Functional     | Haskell, OCaml, Elixir, Erlang, Common Lisp, Scheme, Racket, Emacs Lisp, Clojure                           |
+| Game engines   | GDScript and Godot scenes and resources, AngelScript, GameMaker Language                                   |
+| Data and build | JSON, TOML, YAML, XML, HCL and Terraform, Nix, SQL, Make, CMake, Dockerfile, Starlark                      |
+| Shaders        | GLSL, HLSL and Cg, WGSL, Slang, Metal, Unity ShaderLab, Godot shaders                                      |
 
 Files are also known by the names and extensions that engines and build tools
 use, such as Unity's `.uss` and `.asmdef`, Unreal's `.uproject`, and Bazel's
