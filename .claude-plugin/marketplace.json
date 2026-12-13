@@ -1,0 +1,15 @@
+{
+  "name": "sly",
+  "owner": {
+    "name": "fereidani",
+    "url": "https://github.com/fereidani"
+  },
+  "description": "The sly skill: pack source trees for LLM review.",
+  "plugins": [
+    {
+      "name": "sly",
+      "source": "./",
+      "description": "A skill that teaches agents to pack code for LLM review with the sly CLI, which drops comments and indentation without changing a single token."
+    }
+  ]
+}
