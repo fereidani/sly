@@ -117,6 +117,12 @@ jobs:
           git ls-files -z -- '*.rs' | xargs -0 awk '
             FNR == 1201 { print FILENAME ": over 1200 lines"; bad = 1 }
             END { exit bad }'
+          # The plugin manifests carry the crate version.
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          for manifest in plugin.json .claude-plugin/plugin.json; do
+            grep -qF "\"version\": \"$version\"" "$manifest" ||
+              { echo "$manifest: version is not $version"; exit 1; }
+          done
       - name: Documentation
         env:
           RUSTDOCFLAGS: -D warnings

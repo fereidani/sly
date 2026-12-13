@@ -1,0 +1,45 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "sly",
+  "version": "0.1.9",
+  "description": "Squeeze source trees for LLM review: a skill that teaches agents to pack code with the sly CLI, which drops comments and indentation without changing a single token.",
+  "author": {
+    "name": "fereidani",
+    "url": "https://github.com/fereidani"
+  },
+  "homepage": "https://github.com/fereidani/sly",
+  "repository": "https://github.com/fereidani/sly",
+  "license": "MIT",
+  "keywords": [
+    "code-review",
+    "comments",
+    "llm",
+    "security-review",
+    "skill",
+    "tokens"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "sly",
+        "shortDescription": "Pack code for LLM review",
+        "longDescription": "The sly skill teaches agents to pack source code into one compact file for code review and security review, and to pick the options that fit the job.\n\nIt runs the sly binary, which you install with cargo install sly.\n\nThe pack keeps every token, the comments that toolchains read, and the indentation that Python, YAML, Haskell and Makefiles need. It drops other comments, doc comments, blank lines and redundant spaces.\n\nWith line numbers on, findings cite the lines of the original files, not positions in the pack.",
+        "developerName": "fereidani",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Pack a codebase into one file",
+          "Cut the tokens of code before a review",
+          "Cite findings at original line numbers"
+        ],
+        "websiteURL": "https://github.com/fereidani/sly",
+        "supportURL": "https://github.com/fereidani/sly/issues",
+        "defaultPrompt": [
+          "Pack this repository with sly so I can paste it into another chat for a security review.",
+          "Review src/ for security problems, reading the code through sly.",
+          "How much smaller does sly make this project's code?"
+        ],
+        "brandColor": "#B026FF"
+      }
+    }
+  }
+}

@@ -183,6 +183,36 @@ use, such as Unity's `.uss` and `.asmdef`, Unreal's `.uproject`, and Bazel's
 reads them as ActionScript. `--map` assigns any other extension to one of these
 languages, such as `--map cls=vba` for VBA class modules.
 
+## Agent skill
+
+sly ships a skill that teaches coding agents when to pack code, which options
+fit the job, and how to cite findings at the lines of the original files. It
+lives in [`skills/sly`](skills/sly) and follows the
+[Agent Skills](https://agentskills.io) standard, so most coding agents load
+it. The skill runs the `sly` binary, so [install sly](#installation) first.
+
+The [skills](https://github.com/vercel-labs/skills) CLI installs it for any
+agent, in the current project or, with `-g`, for your user:
+
+```sh
+npx skills add fereidani/sly
+```
+
+Claude Code and Codex install it as a plugin:
+
+```sh
+claude plugin install sly --marketplace fereidani/sly
+codex plugin marketplace add fereidani/sly && codex plugin add sly@sly
+```
+
+Or copy `skills/sly` into the agent's skills folder, such as
+`~/.claude/skills/` for Claude Code or `~/.agents/skills/` for Codex.
+
+Agents load the skill on their own when a request matches it, such as "Review
+src/auth for security problems". To test it, run the eval cases in
+`skills/sly/evals/` with `claude plugin eval . --scaffold` from `skills/sly`;
+each run is a billed model run.
+
 ## sly and repomix
 
 [repomix](https://github.com/yamadashy/repomix) is a popular tool for packing a

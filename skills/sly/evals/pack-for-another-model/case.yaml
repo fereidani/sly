@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: pack-for-another-model
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  The agent checks that sly is installed and runs it with -n on the project,
+  writing the pack to a file with -o instead of printing it. The pack holds
+  app/server.py, app/db.py and web/app.js without their comments and
+  docstrings. The final answer gives the path of the file, says that it
+  should not be committed, and says that README.md and CHANGELOG.txt are not
+  in it. No input file is changed.
