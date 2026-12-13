@@ -52,7 +52,7 @@ and a C linker. Do not install anything without the user's consent.
 | ---------------------------- | --------------------------------------------- |
 | Pack a project for a chat    | `sly -n -o sly-review.txt`                    |
 | Pack some folders for a chat | `sly -n src lib -o sly-review.txt`            |
-| Read a tree for your review  | `sly -n src -o "$dir/src.txt"`                |
+| Read a tree for your review  | `sly --tight src -o "$dir/src.txt"`           |
 | Only some languages          | `-e rs,toml`                                  |
 | Leave paths out              | `-x 'tests/**'`                               |
 | Framing for a chat UI        | `-f markdown`                                 |
@@ -67,7 +67,10 @@ and a C linker. Do not install anything without the user's consent.
 
 Add the rows that show only options to one of the first three commands.
 
-- Use `-n` whenever the pack is for a review, so findings point at real lines.
+- Use `-n` when the pack goes to another model or chat, which cannot open
+  the original files, so its findings point at real lines.
+- For your own review, use `--tight` without `-n`. It is smaller, and you
+  can open the original files to cite each finding.
 - Write the pack where the user asks, else in the current folder. Tell the
   user its path and that it should not be committed.
 - For your own reading, make a private folder outside the project with
@@ -87,10 +90,14 @@ lines, such as a call with one argument per line, into one line; that line
 carries the number of the statement's first line, so check the original file
 for the exact line of a finding inside it.
 
-Cite each finding as `path:N`, with N taken from that prefix. These numbers
-match the original file; positions inside the pack do not. When the exact
-text matters, as in a quote or a patch, read the original file at that line,
-because comments and spacing are gone from the pack.
+Cite each finding as `path:N`, with N the line in the original file, never
+a position in the pack. In a pack made with `-n`, N is the prefix of the
+line. In a pack made for your own review without `-n`, open the original
+file and take the line from there; search it for a short fragment, such as
+an identifier or a string, because `--tight` removes spaces and a whole
+packed line rarely matches the file on disk. When the exact text matters,
+as in a quote or a patch, read the original file at that line, because
+comments and spacing are gone from the pack.
 
 ## Know what is left out
 

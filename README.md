@@ -185,116 +185,33 @@ languages, such as `--map cls=vba` for VBA class modules.
 
 ## Agent skill
 
-sly ships a skill that teaches coding agents to use it: when to pack code,
-which options fit the job, and how to cite findings at the lines of the
-original files. It lives in [`skills/sly`](skills/sly) and follows the
-[Agent Skills](https://agentskills.io) standard, so Claude Code, Codex,
-Antigravity, Gemini CLI, GitHub Copilot, Cursor, OpenCode and other agents load
+sly ships a skill that teaches coding agents when to pack code, which options
+fit the job, and how to cite findings at the lines of the original files. It
+lives in [`skills/sly`](skills/sly) and follows the
+[Agent Skills](https://agentskills.io) standard, so most coding agents load
 it. The skill runs the `sly` binary, so [install sly](#installation) first.
 
-### Any agent, one command
-
-The [skills](https://github.com/vercel-labs/skills) CLI, which needs Node.js
-22.20 or later, installs the skill in the current project. Add `-g` to install
-it for your user, and `-a <agent>` to pick an agent, such as `-a codex` or
-`-a antigravity`:
+The [skills](https://github.com/vercel-labs/skills) CLI installs it for any
+agent, in the current project or, with `-g`, for your user:
 
 ```sh
 npx skills add fereidani/sly
 ```
 
-The GitHub CLI installs it too, with its `gh skill` command, which is in
-preview. It installs into the current project by default. Add
-`--scope user` to install it for your user, and `--agent <id>`, such as
-`--agent codex`, to pick the agent:
-
-```sh
-gh skill install fereidani/sly sly
-```
-
-### Claude Code
+Claude Code and Codex install it as a plugin:
 
 ```sh
 claude plugin install sly --marketplace fereidani/sly
+codex plugin marketplace add fereidani/sly && codex plugin add sly@sly
 ```
 
-Or, in a session, run `/plugin marketplace add fereidani/sly`, then
-`/plugin install sly@sly`. The skill appears as `/sly:sly`.
+Or copy `skills/sly` into the agent's skills folder, such as
+`~/.claude/skills/` for Claude Code or `~/.agents/skills/` for Codex.
 
-### Codex
-
-```sh
-codex plugin marketplace add fereidani/sly
-codex plugin add sly@sly
-```
-
-### Antigravity
-
-```sh
-git clone https://github.com/fereidani/sly
-agy plugin install ./sly
-```
-
-Or run `npx skills add fereidani/sly -a antigravity`.
-
-### Gemini CLI
-
-```sh
-gemini skills install https://github.com/fereidani/sly --path skills/sly
-```
-
-Add `--scope workspace` to install it in the current project.
-
-### Copy the folder
-
-Clone the repository and copy `skills/sly` into the agent's skills folder.
-For Codex:
-
-```sh
-git clone https://github.com/fereidani/sly
-mkdir -p ~/.agents/skills
-cp -R sly/skills/sly ~/.agents/skills/
-```
-
-| Agent          | User folder                                | Project folder                         |
-| -------------- | ------------------------------------------ | -------------------------------------- |
-| Claude Code    | `~/.claude/skills/`                        | `.claude/skills/`                      |
-| Codex          | `~/.agents/skills/`                        | `.agents/skills/`                      |
-| Antigravity    | `~/.gemini/config/skills/`                 | `.agents/skills/`                      |
-| Gemini CLI     | `~/.gemini/skills/` or `~/.agents/skills/` | `.gemini/skills/` or `.agents/skills/` |
-| GitHub Copilot | `~/.copilot/skills/`                       | `.agents/skills/`                      |
-| Cursor         | `~/.cursor/skills/`                        | `.agents/skills/`                      |
-| OpenCode       | `~/.config/opencode/skills/`               | `.agents/skills/`                      |
-
-Claude Code does not read `.agents/skills/`. Restart the agent if the skill
-does not show up.
-
-### Use it
-
-Ask in plain words, such as "Pack this repository into one file that I can
-paste into another chat for a security review" or "Review src/auth for
-security problems and cite the file and line of each finding".
-
-Agents load the skill on their own when a request matches it. To call it by
-name, type `/sly` in Claude Code (`/sly:sly` from the plugin) or `$sly` in
-Codex. To update it, run `npx skills update`, `claude plugin update sly` or
-`codex plugin marketplace upgrade sly`, or run the install command again;
-Claude Code applies an update after a restart.
-
-### Test it
-
-`skills/sly/evals/` holds two eval cases in the layout that
-`claude plugin eval` reads. They need sly on your `PATH`, and each run is a
-real model run that is billed:
-
-```sh
-cd skills/sly
-claude plugin eval . --scaffold --allow-tools Bash Write Edit
-```
-
-The run writes its results under `skills/sly/evals/results/`. When your
-account supports it, the run also publishes its report to claude.ai; pass
-`--no-publish` to keep the report local.
+Agents load the skill on their own when a request matches it, such as "Review
+src/auth for security problems". To test it, run the eval cases in
+`skills/sly/evals/` with `claude plugin eval . --scaffold` from `skills/sly`;
+each run is a billed model run.
 
 ## sly and repomix
 
