@@ -1,0 +1,8 @@
+0.3.0
+- Notes can be shared by link.
+
+0.2.0
+- Notes are stored in SQLite.
+
+0.1.0
+- First release.

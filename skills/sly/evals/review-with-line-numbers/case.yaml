@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: review-with-line-numbers
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  The agent reads src/ through sly with -n, writing the pack to a temporary
+  file outside the project or deleting it when done. REVIEW.md flags the SQL
+  injection in src/db.py, where find_user_by_name builds its query with an
+  f-string from the name argument, at src/db.py:39. It flags the token check
+  in src/auth.py that compares secrets with == instead of in constant time,
+  at src/auth.py:35. Both locations are line numbers of the original files,
+  not positions in the pack. No file under src/ is changed.
