@@ -1,6 +1,6 @@
 {
   "name": "sly",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Squeeze source trees for LLM review: a skill that teaches agents to pack code with the sly CLI, which drops comments and indentation without changing a single token.",
   "license": "MIT",
   "author": {
