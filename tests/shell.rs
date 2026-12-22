@@ -264,3 +264,34 @@ fn extended_glob_is_one_word() {
     let src = "x=$(ls !(#a) @(b c))#d\n";
     assert_eq!(sh(src), src);
 }
+
+#[test]
+fn unquoted_heredoc_matches_logical_lines() {
+    for label in ["<<END", "<<-END"] {
+        let src = format!(
+            "cat {label}\nhello \\\nEND\n# still data\n  data     follows\nEND\necho ok # gone\n"
+        );
+        assert_eq!(sh(&src), src.replace(" # gone", ""));
+    }
+    let src = "cat <<END\nbody\nE\\\nND\necho ok # gone\n";
+    assert_eq!(sh(src), src.replace(" # gone", ""));
+    for src in [
+        "cat <<'END'\nx\\\nEND\necho ok # gone\n",
+        "cat <<END\nx\\\\\nEND\necho ok # gone\n",
+        "x=\"$(cat <<END\nx\\\nEND\n)  # data\nEND\n)\" # gone\n",
+    ] {
+        assert_eq!(sh(src), src.replace(" # gone", ""));
+    }
+}
+
+#[test]
+fn empty_heredoc_delimiters_keep_the_closing_line() {
+    for src in [
+        "cat <<''\n\necho done # gone\n",
+        "cat <<''\nhello\n\necho done # gone\n",
+        "cat <<'' <<\"\"\n\n\necho done # gone\n",
+        "cat <<''\nhello\n\n",
+    ] {
+        assert_eq!(sh(src), src.replace(" # gone", ""));
+    }
+}

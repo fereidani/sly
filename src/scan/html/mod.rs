@@ -19,6 +19,7 @@ mod pre;
 use memchr::{memchr, memchr_iter, memchr2, memmem};
 
 use crate::{
+    bytes::trailing,
     cursor::Cursor,
     emit::{Emitter, Gap, Kind},
     lang::Lang,
@@ -298,8 +299,9 @@ impl Scanner<'_, '_, '_, '_> {
         self.emit.newline();
     }
 
-    /// A comment vanishes without leaving a space, since `a<!-- -->b`
-    /// shows as `ab`.
+    /// A comment between text nodes vanishes unless joining them might
+    /// create a tag, as in `<<!-- -->b>`, or create or extend a character
+    /// reference, as in `&am<!-- -->p;`.
     fn comment(&mut self) -> Result<(), Anomaly> {
         let rest = self.cur.rest();
         let Some(len) = comment_len(rest) else {
@@ -311,9 +313,13 @@ impl Scanner<'_, '_, '_, '_> {
             return self.copy_to(b"-->", Anomaly::UnterminatedComment);
         };
         let text = rest.get(..len).unwrap_or(rest);
+        let before = self.cur.slice(0, self.cur.pos());
         self.cur.bump(text.len());
         let kind = comment_kind(text, self.m.dialect);
         self.emit.comment(text, kind, Gap::Nothing);
+        if !self.emit.keeps(kind) && joins_markup(before) {
+            self.emit.literal(b"<!---->");
+        }
         Ok(())
     }
 
@@ -586,6 +592,19 @@ impl Scanner<'_, '_, '_, '_> {
             _ => raw.body,
         }
     }
+}
+
+/// True if `before` ends in `<` or `</`, or in `&` or `&#` and zero or
+/// more name or number bytes, so the text that follows could complete a
+/// tag or a character reference.
+fn joins_markup(before: &[u8]) -> bool {
+    if before.ends_with(b"<") || before.ends_with(b"</") {
+        return true;
+    }
+    let len = trailing(before, |b| b.is_ascii_alphanumeric());
+    before
+        .get(..before.len() - len)
+        .is_some_and(|head| head.ends_with(b"&") || head.ends_with(b"&#"))
 }
 
 /// Length of the comment at the start of `rest`, which starts with `<!--`,

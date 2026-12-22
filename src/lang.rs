@@ -390,7 +390,7 @@ const INFO: [Info; 81] = [
     info(Lang::Lua, "lua", Join::Brackets).dotted_numbers(),
     info(Lang::Luau, "luau", Join::Brackets).dotted_numbers(),
     info(Lang::Zig, "zig", Join::Brackets).spaced_operators(),
-    info(Lang::Sql, "sql", Join::Brackets).word(b"$"),
+    info(Lang::Sql, "sql", Join::Sql).word(b"$"),
     info(Lang::Hcl, "hcl", Join::Brackets).word(b"-"),
     info(Lang::R, "r", Join::Brackets).word(b"."),
     info(Lang::Julia, "julia", Join::Separated).not_tight(),

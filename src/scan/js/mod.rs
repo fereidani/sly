@@ -545,6 +545,11 @@ impl Js<'_, '_, '_> {
     /// operand on the same line. Elsewhere they are names.
     fn contextual(&self, word: &[u8]) -> Option<Prev> {
         let keyword = match word {
+            // Only `for` admits `await` between the control keyword
+            // and its parenthesis. The loop head still owns `of`.
+            b"await" if self.prev == Prev::KwControl => {
+                return Some(Prev::KwControl);
+            }
             b"of" => {
                 matches!(self.stack.top(), Some(Frame::Paren { control: true }))
                     && matches!(self.prev, Prev::Operand | Prev::Semi)

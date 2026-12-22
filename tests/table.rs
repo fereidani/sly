@@ -870,3 +870,26 @@ fn sql_quoted_names_may_span_lines() {
         "select \"a\n--b\" from t;\nselect \"x\ry\";\n"
     );
 }
+
+#[test]
+fn kotlin_backtick_identifiers_keep_their_bytes() {
+    let src = "fun `sum  large`() {}\nfun `sum large`() {}\nfun `1 + 2`() {}\n";
+    assert_eq!(squeeze(Lang::Kotlin, src), src);
+    assert_eq!(
+        squeeze_with(Lang::Kotlin, src, TIGHT),
+        "fun `sum  large`(){}\nfun `sum large`(){}\nfun `1 + 2`(){}\n"
+    );
+}
+
+#[test]
+fn sql_concatenated_strings_keep_their_line_break() {
+    let src = "SELECT ('a'\n  'b'), f(E'x' -- note\n 'y',\n 'z');\n";
+    for opts in [Options::default(), TIGHT] {
+        let out = squeeze_with(Lang::Sql, src, opts);
+        assert!(
+            out.contains("'a'\n'b'") && out.contains("E'x'\n'y'"),
+            "{out}"
+        );
+        assert!(!out.contains(",\n'z'"), "{out}");
+    }
+}

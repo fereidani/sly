@@ -4,7 +4,6 @@
 use memchr::memmem;
 
 use crate::{
-    bytes::is_blank,
     cursor::{BOM, ByteSet, Cursor, Run, byte_set},
     emit::{Emitter, Gap, Kind},
     scan::{Anomaly, Lexer, Scan},
@@ -22,8 +21,7 @@ pub fn run(src: &[u8], emit: &mut Emitter<'_>) -> Result<(), Anomaly> {
         emit,
         run: Run::default(),
         cgo: memmem::find(src, b"\"C\"").is_some(),
-        keep_until: 0,
-        doc_until: 0,
+        group: Group::default(),
         header: true,
         blanks: Blanks::Drop,
     };
@@ -39,13 +37,21 @@ struct Go<'a, 'e, 'o> {
     run: Run,
     /// The file mentions `"C"`, so comments may form a cgo preamble.
     cgo: bool,
-    /// Comments starting before this offset are a cgo preamble.
-    keep_until: usize,
-    /// Comments starting before this offset document a declaration.
-    doc_until: usize,
+    group: Group,
     /// No code has been seen yet, so a build constraint here applies.
     header: bool,
     blanks: Blanks,
+}
+
+/// One lookahead per group, including groups followed by a blank line
+/// or the end of the file. Repeating a failed lookahead at every comment
+/// would take quadratic time.
+#[derive(Default)]
+struct Group {
+    end: usize,
+    preamble: bool,
+    declaration: bool,
+    documenting: bool,
 }
 
 /// Whether blank lines before the next code stay. The toolchain reads a
@@ -165,14 +171,28 @@ impl Go<'_, '_, '_> {
     /// is kept exactly.
     fn comment(&mut self, start: usize, gap: Gap) -> Kind {
         let text = self.cur.since(start);
-        if self.in_preamble(start) {
+        if start >= self.group.end && (self.cgo || self.emit.keeps(Kind::Doc)) {
+            let mut probe = self.cur;
+            let after = next_after_group(&mut probe);
+            self.group = Group {
+                end: probe.pos(),
+                preamble: self.cgo
+                    && after.is_some_and(|at| import_c(self.cur, at)),
+                declaration: after
+                    .is_some_and(|at| declaration(self.cur.slice(at, at + 8))),
+                documenting: false,
+            };
+        }
+        if self.group.preamble {
             self.emit.comment_exact(text, Kind::Directive, gap);
             self.kept_comment(Kind::Directive);
             return Kind::Directive;
         }
-        let kind = if is_directive(text, self.column_zero(start)) {
+        let first = self.column_zero(start);
+        let kind = if is_directive(text, first) {
             Kind::Directive
-        } else if self.is_doc(start) {
+        } else if self.group.declaration && (first || self.group.documenting) {
+            self.group.documenting = true;
             Kind::Doc
         } else {
             Kind::Plain
@@ -189,56 +209,18 @@ impl Go<'_, '_, '_> {
         }
     }
 
-    /// True if the comment belongs to the group right above `import "C"`,
-    /// which cgo compiles as C.
-    fn in_preamble(&mut self, start: usize) -> bool {
-        if !self.cgo {
-            return false;
-        }
-        if start < self.keep_until {
-            return true;
-        }
-        match next_after_group(self.cur) {
-            Some(at) if import_c(self.cur, at) => {
-                self.keep_until = at;
-                true
-            }
-            _ => false,
-        }
-    }
-
     /// True if `start` begins a line; a byte order mark before the first
     /// line takes no column.
     fn column_zero(&self, start: usize) -> bool {
         let before = self.cur.slice(0, start);
         before.is_empty() || before == BOM || before.ends_with(b"\n")
     }
-
-    /// True for a group of `//` or `/* */` comments starting at column
-    /// zero right above a top-level declaration, which is how godoc finds
-    /// documentation.
-    fn is_doc(&mut self, start: usize) -> bool {
-        if start < self.doc_until {
-            return true;
-        }
-        let comment = matches!(self.cur.slice(start, start + 2), b"//" | b"/*");
-        if !self.column_zero(start) || !comment {
-            return false;
-        }
-        match next_after_group(self.cur) {
-            Some(at) if declaration(self.cur.slice(at, at + 8)) => {
-                self.doc_until = at;
-                true
-            }
-            _ => false,
-        }
-    }
 }
 
 /// From the end of a comment, skips the rest of its comment group and
 /// returns the offset of the code that follows. A blank line ends the
 /// group without code.
-fn next_after_group(mut cur: Cursor<'_>) -> Option<usize> {
+fn next_after_group(cur: &mut Cursor<'_>) -> Option<usize> {
     for _ in 0..=cur.remaining() {
         cur.eat_while(|b| matches!(b, b' ' | b'\t' | b'\r'));
         if cur.at(b"\n") {
@@ -249,7 +231,7 @@ fn next_after_group(mut cur: Cursor<'_>) -> Option<usize> {
             }
             continue;
         }
-        match skip_comment(&mut cur) {
+        match skip_comment(cur) {
             Some(true) => {}
             Some(false) => return None,
             None => return (!cur.is_eof()).then_some(cur.pos()),
@@ -267,7 +249,9 @@ fn import_c(mut cur: Cursor<'_>, at: usize) -> bool {
         return cur.at(b"\"C\"");
     }
     cur.bump(6);
-    cur.eat_while(is_blank);
+    if !skip_space(&mut cur) {
+        return false;
+    }
     if !cur.at(b"(") {
         return cur.at(b"\"C\"");
     }

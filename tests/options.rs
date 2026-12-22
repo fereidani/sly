@@ -75,6 +75,25 @@ fn numbered_verbatim_copy_keeps_blank_lines() {
 }
 
 #[test]
+fn unterminated_yaml_is_distinct_inside_a_plain_pack() {
+    let mut out = Vec::new();
+    Format::Plain.wrap("a.yaml", Lang::Yaml, b"x: |\n  hi", &mut out);
+    Format::Plain.wrap("b.yaml", Lang::Yaml, b"x: |\n  hi\n", &mut out);
+    Format::Plain.wrap("c.c", Lang::C, b"int x;", &mut out);
+    assert_eq!(
+        out,
+        b"==> a.yaml <==\nx: |\n  hi\n\\ No newline at end of file\n==> b.yaml <==\nx: |\n  hi\n==> c.c <==\nint x;\n"
+    );
+}
+
+#[test]
+fn xml_frame_header_has_only_a_path_attribute() {
+    use sly::frame::opens_frame;
+    assert!(opens_frame(b"<file2 path=\"foo&quot;bar\">\n"));
+    assert!(!opens_frame(b"<file path=\"x\" mode=\"read\">\n"));
+}
+
+#[test]
 fn xml_frame_is_not_closed_by_file_content() {
     // A file holding a line `</file>` must not end its own block: the
     // closing line may appear only once, as the Markdown fence already

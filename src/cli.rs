@@ -73,7 +73,7 @@ pub struct Cli {
     #[arg(long)]
     include_generated: bool,
 
-    /// Skip files larger than this, such as `512K` or `8M`; 0 disables
+    /// Limit each file and standard input (e.g. `512K` or `8M`, 0 disables)
     #[arg(long, default_value = "4M", value_name = "SIZE", value_parser = parse_size)]
     max_size: u64,
 

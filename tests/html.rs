@@ -195,3 +195,28 @@ fn pre_bodies_end_at_their_own_end_tag() {
         "<pre><table><td></pre>  o   p</td></table></pre>\n<p>  q  </p>\n";
     assert_eq!(html(src), src);
 }
+
+#[test]
+fn comments_cannot_create_character_references() {
+    for (before, after) in [
+        ("&am", "p;"),
+        ("&", "lt;"),
+        ("&#", "65;"),
+        ("&#x4", "1;"),
+        ("&copy", ";"),
+    ] {
+        let src = format!("<p>{before}<!-- note -->{after}</p>\n");
+        let out = html(&src);
+        assert_eq!(out, format!("<p>{before}<!---->{after}</p>\n"));
+    }
+    assert_eq!(html("a<!-- note -->b &amp;<!-- note -->c\n"), "ab &amp;c\n");
+}
+
+#[test]
+fn comments_cannot_create_tags() {
+    for (before, after) in [("a <", "b>c"), ("<", "/p>"), ("<", "!-- x")] {
+        let src = format!("<p>{before}<!-- note -->{after}</p>\n");
+        assert_eq!(html(&src), format!("<p>{before}<!---->{after}</p>\n"));
+    }
+    assert_eq!(html("<b><!-- note -->c</b>\n"), "<b>c</b>\n");
+}

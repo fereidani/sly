@@ -142,3 +142,31 @@ fn block_comments_document_declarations() {
         "package p\n/* F does. */\nfunc F() {}\n/*\nT is.\n*/\ntype T int\nfunc H() {}\n"
     );
 }
+
+#[test]
+fn cgo_import_may_follow_a_line_break_or_comment() {
+    for import in [
+        "import\n\"C\"",
+        "import /* name */ \"C\"",
+        "import\r\n(\"C\")",
+    ] {
+        let src =
+            format!("package p\n// #define N 42\n{import}\nvar n = C.N\n");
+        let out = go(&src);
+        assert!(out.contains("// #define N 42\n"), "{out}");
+    }
+}
+
+#[test]
+fn long_detached_comment_groups_end_before_the_next_group() {
+    // Repeated lookahead for each line would scan billions of comments.
+    let comments = "// detached\n".repeat(50_000);
+    let src = format!(
+        "{comments}\n// Package p.\npackage p\n{comments}\n// #define N 42\nimport \"C\"\n"
+    );
+    assert_eq!(go(&src), "package p\n// #define N 42\nimport \"C\"\n");
+    assert_eq!(
+        squeeze_with(Lang::Go, &src, DOCS),
+        "// Package p.\npackage p\n// #define N 42\nimport \"C\"\n"
+    );
+}

@@ -64,6 +64,9 @@ pub enum Join {
     Never,
     /// Every line break inside `(` or `[`.
     Brackets,
+    /// Like `Brackets`, except between SQL string constants, where a
+    /// line break concatenates the two constants.
+    Sql,
     /// Every line break inside `(`, `[` or `{` (Python).
     AllBrackets,
     /// Inside `(` or `[`, unless the line ends with a token after which
@@ -519,6 +522,7 @@ impl<'o> Emitter<'o> {
         match self.style.lexis.join {
             Join::Never => false,
             Join::Brackets => inside,
+            Join::Sql => inside && !(self.last == b'\'' && next == b'\''),
             Join::AllBrackets => true,
             Join::Continued => inside && !self.ends_go_statement(),
             Join::Separated => {

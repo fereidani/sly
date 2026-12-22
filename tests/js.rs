@@ -335,3 +335,15 @@ fn block_documentation_follows_the_shared_rule() {
         "var a = 1;\n/*! MIT */\nvar b = 2;\n/** doc */\nfunction f() {}\n"
     );
 }
+
+#[test]
+fn for_await_of_can_start_with_a_regex() {
+    for lang in [Lang::Js, Lang::JsModule, Lang::Ts, Lang::Tsx] {
+        let src = "async function f() { for await (const x of /a  b/.exec('a  b')) log(x) }\n";
+        assert_eq!(squeeze(lang, src), src);
+        let src = "for /* loop */ await\n(const x of /a  b/g.exec(s)) f(x)\n";
+        assert!(squeeze_with(lang, src, TIGHT).contains("/a  b/g"));
+        let src = "async function g() { return await /x  y/.test(s) }\n";
+        assert_eq!(squeeze(lang, src), src);
+    }
+}

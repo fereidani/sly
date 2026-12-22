@@ -4,7 +4,7 @@
 
 use std::{
     fs,
-    io::Read as _,
+    io::{ErrorKind, Read as _},
     num::NonZeroUsize,
     path::{Path, PathBuf},
     thread,
@@ -14,12 +14,12 @@ use anyhow::{Context, Result, bail};
 use ignore::{WalkBuilder, overrides::OverrideBuilder};
 
 use crate::{
-    frame::opens_frame,
+    frame::{PACK_MARK, opens_frame},
     lang::{Lang, extension},
 };
 
 /// Where an input is read from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
     /// Standard input.
     Stdin,
@@ -89,7 +89,7 @@ impl Selection {
         entries: &mut Vec<Entry>,
         warnings: &mut Vec<String>,
     ) -> Result<()> {
-        let output = output.and_then(output_file);
+        let output = output.map(output_file).transpose()?.flatten();
         let output = output.as_ref().map(|(id, path)| (*id, path.as_path()));
         for path in &self.paths {
             if path.as_os_str() == "-" {
@@ -109,7 +109,9 @@ impl Selection {
                 self.walk(path, entries, warnings)?;
                 continue;
             }
-            if output.is_some_and(|out| is_output(path, file_id(&meta), out)) {
+            if let Some(out) = output
+                && is_output(path, file_id(&meta), out)?
+            {
                 bail!("{} is also the output file", path.display());
             }
             let lang = self.lang.or_else(|| self.lang_of(path)).with_context(
@@ -122,15 +124,21 @@ impl Selection {
             )?;
             entries.push(Entry::file(path, lang));
         }
-        entries.sort_by(|a, b| a.display.cmp(&b.display));
-        entries.dedup_by(|a, b| a.display == b.display);
+        // A rendered name is not a file identity. Keep both language
+        // choices until aliases can be resolved together.
+        entries.sort_by(|a, b| {
+            a.display
+                .cmp(&b.display)
+                .then_with(|| a.source.cmp(&b.source))
+        });
+        entries.dedup_by(|a, b| a.source == b.source && a.lang == b.lang);
         let mut ids = Vec::new();
         measure(entries, &mut ids);
         let mut gone = vec![false; entries.len()];
         if let Some(out) = output {
             mark_output(entries, &ids, out, &mut gone)?;
         }
-        drop_aliases(entries, &mut ids, gone);
+        drop_aliases(entries, &mut ids, gone, self.lang);
         Ok(())
     }
 
@@ -180,7 +188,7 @@ impl Selection {
 
     /// Language of `path` from the user's mappings for its extension,
     /// then the defaults for its whole name and for its extension.
-    fn lang_of(&self, path: &Path) -> Option<Lang> {
+    pub(crate) fn lang_of(&self, path: &Path) -> Option<Lang> {
         let ext = extension(path);
         ext.and_then(|ext| {
             self.map
@@ -207,19 +215,24 @@ impl Selection {
     }
 }
 
-/// True if `path`, a file with identity `id`, is the output file `out`
-/// under any name, such as a symbolic or hard link to it.
-/// Identity and canonical path of the output file at `path`, if it exists.
-fn output_file(path: &Path) -> Option<(FileId, PathBuf)> {
-    let canonical = fs::canonicalize(path).ok()?;
-    let meta = fs::metadata(&canonical).ok()?;
-    Some((file_id(&meta), canonical))
+/// Identity and canonical path of the output file, if it exists.
+fn output_file(path: &Path) -> Result<Option<(FileId, PathBuf)>> {
+    let canonical = match fs::canonicalize(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        result => result
+            .with_context(|| format!("cannot resolve {}", path.display()))?,
+    };
+    let meta = fs::metadata(&canonical)?;
+    Ok(Some((file_id(&meta), canonical)))
 }
 
-fn is_output(path: &Path, id: FileId, out: (FileId, &Path)) -> bool {
+/// Device and inode suffice on Unix, even for named pipes that would
+/// block on open. Elsewhere equal lengths only narrow the search and a
+/// hard link can have a different canonical path.
+fn is_output(path: &Path, id: FileId, out: (FileId, &Path)) -> Result<bool> {
     let (out_id, canonical) = out;
-    id == out_id
-        && (cfg!(unix) || fs::canonicalize(path).is_ok_and(|p| p == canonical))
+    Ok(id == out_id
+        && (cfg!(unix) || same_file::is_same_file(path, canonical)?))
 }
 
 /// Fewest entries per thread worth a thread of its own while measuring.
@@ -280,8 +293,8 @@ fn mark_output(
     out: (FileId, &Path),
     gone: &mut [bool],
 ) -> Result<()> {
-    let (out_id, canonical) = out;
-    for &(_, i) in ids.iter().filter(|&&(id, _)| id == out_id) {
+    let (_, canonical) = out;
+    for &(id, i) in ids {
         let Some(Entry {
             source: Source::File(path),
             display,
@@ -290,12 +303,14 @@ fn mark_output(
         else {
             continue;
         };
-        let same = fs::canonicalize(path).is_ok_and(|p| p == canonical);
-        if same && earlier_output(path) {
+        if !is_output(path, id, out)? {
+            continue;
+        }
+        if fs::canonicalize(path)? == canonical && earlier_output(path) {
             if let Some(slot) = gone.get_mut(i) {
                 *slot = true;
             }
-        } else if same || cfg!(unix) {
+        } else {
             bail!("{display} is also the output file");
         }
     }
@@ -306,13 +321,14 @@ fn mark_output(
 /// with a path of the longest length common systems allow.
 const HEADER_PEEK: u64 = 16 << 10;
 
-/// True if the file at `path` is empty or starts like the output of an
-/// earlier run, so writing over it loses no input.
+/// A frame alone could be ordinary source, especially an XML element.
 fn earlier_output(path: &Path) -> bool {
     let mut head = Vec::new();
     let read = fs::File::open(path)
         .and_then(|file| file.take(HEADER_PEEK).read_to_end(&mut head));
-    read.is_ok() && (head.is_empty() || opens_frame(&head))
+    read.is_ok()
+        && (head.is_empty()
+            || (head.starts_with(PACK_MARK) && opens_frame(&head)))
 }
 
 /// Removes the entries flagged in `gone` and files already listed under
@@ -327,6 +343,7 @@ fn drop_aliases(
     entries: &mut Vec<Entry>,
     ids: &mut [(FileId, usize)],
     mut gone: Vec<bool>,
+    forced: Option<Lang>,
 ) {
     ids.sort_unstable();
     let mut keys: Vec<(PathBuf, usize)> = Vec::new();
@@ -341,12 +358,22 @@ fn drop_aliases(
             }
         }));
         keys.sort_unstable();
-        for pair in keys.windows(2) {
-            if let [(a, _), (b, later)] = pair
-                && a == b
-                && let Some(slot) = gone.get_mut(*later)
-            {
-                *slot = true;
+        for aliases in keys.chunk_by(|a, b| a.0 == b.0) {
+            let Some(((_, first), rest)) = aliases.split_first() else {
+                continue;
+            };
+            // Keep the first spelling, but honor a language supplied
+            // for any explicit name of this file.
+            for &(_, later) in rest {
+                if let Some(lang) = forced
+                    && entries.get(later).is_some_and(|e| e.lang == lang)
+                    && let Some(entry) = entries.get_mut(*first)
+                {
+                    entry.lang = lang;
+                }
+                if let Some(slot) = gone.get_mut(later) {
+                    *slot = true;
+                }
             }
         }
     }
@@ -377,16 +404,23 @@ fn file_id(meta: &fs::Metadata) -> FileId {
     meta.len()
 }
 
-/// The path as shown in the output: lossy UTF-8, `/` separators, no
-/// leading `./`.
+/// The path as shown in the output, with escaped non-UTF-8 bytes, `/`
+/// separators and no leading `./`. Escape a literal backslash too so a
+/// file named `\xff` stays distinct from a single byte with value 255.
 #[must_use]
 fn display(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    let mut text = if cfg!(windows) {
-        text.replace('\\', "/")
-    } else {
-        text.into_owned()
-    };
+    let mut text = String::with_capacity(path.as_os_str().len());
+    for chunk in path.as_os_str().as_encoded_bytes().utf8_chunks() {
+        if chunk.valid().contains('\\') {
+            let slash = if cfg!(windows) { "/" } else { "\\\\" };
+            text.push_str(&chunk.valid().replace('\\', slash));
+        } else {
+            text.push_str(chunk.valid());
+        }
+        for &b in chunk.invalid() {
+            text.extend(std::ascii::escape_default(b).map(char::from));
+        }
+    }
     if text.starts_with("./") {
         text.drain(..2);
     }

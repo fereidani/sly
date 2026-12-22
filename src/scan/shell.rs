@@ -316,7 +316,7 @@ fn opener(rest: &[u8], docs: &mut Queue) -> Result<Option<usize>, Anomaly> {
     }
     let indent = if tabs { Indent::Tabs } else { Indent::None };
     let closing = closing(rest.get(i..).unwrap_or_default());
-    docs.queue(indent, closing);
+    docs.queue(indent, closing, !quoted);
     // The CR that ends the line is the last byte of the label.
     Ok(Some(i + usize::from(closing == Closing::CarriageFeed)))
 }

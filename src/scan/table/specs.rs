@@ -212,6 +212,8 @@ pub const CSHARP: Table = Table {
 
 pub const KOTLIN: Table = Table {
     strings: &[
+        // Escaped identifiers can contain spaces and punctuation.
+        raw(b"`", b"`"),
         greedy(with_interp(
             multiline(b"\"\"\"", b"\"\"\"", Escape::None),
             DOLLAR_BRACE,

@@ -15,13 +15,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use memchr::{memchr, memchr_iter, memrchr};
+use memchr::{memchr, memchr_iter, memmem, memrchr};
 
 use crate::{
     bytes::{is_blank, trim_start},
     compress::{Options, Outcome, compress},
+    cursor::{BOM, is_word_byte},
     discover::{Entry, Selection, Source},
-    frame::Format,
+    frame::{Format, PACK_MARK, separator},
     lang::Lang,
     scan::{Anomaly, coding},
 };
@@ -37,7 +38,7 @@ pub struct Config {
     pub format: Format,
     /// What the compressed code keeps.
     pub options: Options,
-    /// Files larger than this many bytes are skipped; 0 disables the limit.
+    /// Byte limit for each file and standard input. Zero disables it.
     pub max_size: u64,
     /// Compress files that declare themselves generated.
     pub include_generated: bool,
@@ -386,6 +387,19 @@ impl<'r> Schedule<'r> {
         let mut ring: Vec<Option<Batch>> =
             (0..self.window).map(|_| None).collect();
         let mut written = 0;
+        // A later walk may encounter this output as source. Mark it
+        // only once there is a file to write, even if early batches
+        // contain nothing but skipped inputs.
+        let mut prefix = if self
+            .config
+            .output
+            .as_deref()
+            .is_some_and(|p| self.config.selection.lang_of(p).is_some())
+        {
+            PACK_MARK
+        } else {
+            b""
+        };
         for _ in 0..self.count {
             let batch = done.recv().context("worker thread stopped")?;
             debug_assert!(
@@ -399,7 +413,11 @@ impl<'r> Schedule<'r> {
                 ring.get_mut(written % self.window).and_then(Option::take)
             {
                 self.record(&mut batch, summary);
-                sink.write(&batch.framed)?;
+                if !batch.framed.is_empty() {
+                    sink.write(prefix)?;
+                    sink.write(&batch.framed)?;
+                    prefix = separator(&batch.framed);
+                }
                 written += 1;
                 if released < self.count {
                     batch.index = released;
@@ -428,7 +446,7 @@ impl<'r> Schedule<'r> {
 fn read(entry: &Entry, max_size: u64, raw: &mut Vec<u8>) -> Result<(), Report> {
     raw.clear();
     let result = match &entry.source {
-        Source::Stdin => io::stdin().lock().read_to_end(raw).map(|_| ()),
+        Source::Stdin => read_stream(io::stdin().lock(), max_size, raw),
         Source::File(path) => read_file(path, max_size, raw),
     };
     result.map_err(|err| {
@@ -443,16 +461,24 @@ fn read(entry: &Entry, max_size: u64, raw: &mut Vec<u8>) -> Result<(), Report> {
 /// Reads the file at `path` into `raw`, unless it holds more than
 /// `max_size` bytes, which 0 leaves unlimited.
 fn read_file(path: &Path, max_size: u64, raw: &mut Vec<u8>) -> io::Result<()> {
-    let mut file = File::open(path)?;
-    if max_size == 0 {
-        return file.read_to_end(raw).map(|_| ());
-    }
-    if file.metadata()?.len() > max_size {
+    let file = File::open(path)?;
+    if max_size != 0 && file.metadata()?.len() > max_size {
         return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    read_stream(file, max_size, raw)
+}
+
+fn read_stream(
+    mut input: impl Read,
+    max_size: u64,
+    raw: &mut Vec<u8>,
+) -> io::Result<()> {
+    if max_size == 0 {
+        return input.read_to_end(raw).map(|_| ());
     }
     // A pipe or a device has no length, and a file may grow, so the read
     // stops one byte past the limit as well.
-    let read = file.take(max_size.saturating_add(1)).read_to_end(raw)?;
+    let read = input.take(max_size.saturating_add(1)).read_to_end(raw)?;
     if read as u64 > max_size {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
@@ -478,12 +504,100 @@ fn is_generated(name: &str, src: &[u8]) -> bool {
     // The first 20 lines; no marker spans a line break.
     let end = memchr_iter(b'\n', head).nth(19).unwrap_or(head.len());
     let head = head.get(..end).unwrap_or(head);
-    head.split(|&b| b == b'\n').any(|line| {
-        marks(line, b"@generated")
-            || (marks(line, b"DO NOT EDIT")
+    let head = head.strip_prefix(BOM).unwrap_or(head);
+    (memmem::find(head, b"@generated").is_some() && generated_comment(head))
+        || head.split(|&b| b == b'\n').any(|line| {
+            marks(line, b"DO NOT EDIT")
                 && line
                     .windows(9)
-                    .any(|w| w.eq_ignore_ascii_case(b"generated")))
+                    .any(|w| w.eq_ignore_ascii_case(b"generated"))
+        })
+}
+
+/// True if a comment in `head` holds `@generated`. Outside a comment the
+/// same text can be a Python decorator or part of an import path.
+fn generated_comment(head: &[u8]) -> bool {
+    let mut block_end: Option<&[u8]> = None;
+    for line in head.split(|&b| b == b'\n') {
+        let mut rest = line;
+        // Each pass but the last consumes a comment opener or closer.
+        for pass in 0..=line.len() {
+            let end = if let Some(end) = block_end {
+                end
+            } else {
+                let Some((text, end)) = comment_text(rest, pass == 0) else {
+                    break;
+                };
+                rest = text;
+                let Some(end) = end else {
+                    if marks(rest, b"@generated") {
+                        return true;
+                    }
+                    break;
+                };
+                end
+            };
+            let close = memmem::find(rest, end);
+            let (text, tail) = rest.split_at(close.unwrap_or(rest.len()));
+            if marks(text, b"@generated") {
+                return true;
+            }
+            block_end = close.is_none().then_some(end);
+            if block_end.is_some() {
+                break;
+            }
+            rest = tail.get(end.len()..).unwrap_or_default();
+        }
+    }
+    false
+}
+
+/// Block comments and docstrings recognized only at the start of a line,
+/// since code may hold the same bytes elsewhere, as in `f(*args)`.
+const LEADING_BLOCKS: [(&[u8], &[u8]); 8] = [
+    (b"{-", b"-}"),
+    (b"(*", b"*)"),
+    (b"--[[", b"]]"),
+    (b"<#", b"#>"),
+    (b"{#", b"#}"),
+    (b"=begin", b"=end"),
+    (b"\"\"\"", b"\"\"\""),
+    (b"'''", b"'''"),
+];
+
+/// The text after the first comment opener in `line`, and the bytes that
+/// close the comment unless the line break does. `leading` says that
+/// `line` is a whole line rather than the rest of one.
+fn comment_text(line: &[u8], leading: bool) -> Option<(&[u8], Option<&[u8]>)> {
+    if leading {
+        let text = trim_start(line, is_blank);
+        for (open, close) in LEADING_BLOCKS {
+            if let Some(rest) = text.strip_prefix(open) {
+                return Some((rest, Some(close)));
+            }
+        }
+        if let [b'*' | b';' | b'%' | b'!', rest @ ..] = text {
+            return Some((rest, None));
+        }
+        // Batch files write `rem`, or `@rem` to hide the line itself.
+        let word = text.strip_prefix(b"@").unwrap_or(text);
+        if let Some((rem, rest)) = word.split_at_checked(3)
+            && rem.eq_ignore_ascii_case(b"rem")
+            && rest.first().is_some_and(|&b| is_blank(b))
+        {
+            return Some((rest, None));
+        }
+    }
+    (0..line.len()).find_map(|at| {
+        let (rest, close): (&[u8], Option<&[u8]>) = match line.get(at..)? {
+            [b'/', b'*', rest @ ..] => (rest, Some(b"*/")),
+            [b'<', b'!', b'-', b'-', rest @ ..] => (rest, Some(b"-->")),
+            [b'/', b'/', rest @ ..]
+            | [b'-', b'-', rest @ ..]
+            | [b'#', rest @ ..] => (rest, None),
+            _ => return None,
+        };
+        string_at(line, at).is_none().then_some((rest, close))
     })
 }
 
@@ -504,8 +618,14 @@ fn marks(line: &[u8], marker: &[u8]) -> bool {
             let text = trim_start(text, is_blank);
             text == marker || COMMENT_STARTS.iter().any(|c| text.starts_with(c))
         };
-        line.get(at..).is_some_and(|rest| rest.starts_with(marker))
-            && !string_at(line, at).is_some_and(names)
+        // Skip longer names and email addresses.
+        let Some((before, rest)) = line.split_at_checked(at) else {
+            return false;
+        };
+        rest.strip_prefix(marker).is_some_and(|after| {
+            !before.last().is_some_and(|&b| is_word_byte(b))
+                && !after.first().is_some_and(|&b| is_word_byte(b))
+        }) && !string_at(line, at).is_some_and(names)
     })
 }
 
